@@ -6,7 +6,7 @@
       "description": "Застосунок перенесено з кореня в apps/self-learning; корінь монорепо ДЦЗ відновлено; POSIX-перевірки в тестах обмежено не-Windows",
       "dependencies": [],
       "status": "done",
-      "evidence": "2026-12-11, Windows 11, Node 22: `bash ./init.sh` у apps/self-learning → exit 0 (typecheck ok, tests 83/pass 83/fail 0, build ok); з кореня `npm run verify:learn` → exit 0. Базовий коміт 01192e28, гілка claude/universal-self-learning-platform-7ca073"
+      "evidence": "2026-12-11, Windows 11, Node 22: `bash ./init.sh` у apps/self-learning → exit 0 (typecheck ok, tests 83/pass 83/fail 0, build ok); з кореня `npm run verify:learn` → exit 0. Коміт ae0a70c3 (база 01192e28), гілка claude/universal-self-learning-platform-7ca073"
     },
     {
       "id": "feat-001",

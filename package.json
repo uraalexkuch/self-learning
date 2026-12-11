@@ -1,0 +1,35 @@
+{
+  "name": "mentor",
+  "version": "0.1.0",
+  "description": "Локальний AI-наставник для посібника «Системний дизайн»: конектори від хмарних API до локальних моделей",
+  "type": "module",
+  "private": true,
+  "bin": {
+    "mentor": "./dist/cli.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --import tsx --test \"tests/**/*.test.ts\"",
+    "start": "node --import tsx src/cli.ts serve",
+    "doctor": "node --import tsx src/cli.ts doctor",
+    "chat": "node --import tsx src/cli.ts chat",
+    "demo": "node --import tsx scripts/ui-demo.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0"
+  },
+  "license": "MIT",
+  "files": [
+    "dist",
+    "content",
+    "ui",
+    "README.md",
+    "LICENSE"
+  ]
+}

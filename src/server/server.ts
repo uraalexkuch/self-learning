@@ -1,0 +1,262 @@
+import { createServer as httpCreateServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { AddressInfo } from 'node:net';
+import type { App } from '../app.js';
+import type { Goal } from '../learn/planner.js';
+import type { Input, StartGoal } from '../learn/tutor.js';
+import { MentorError, errMessage } from '../util/errors.js';
+
+const here = dirname(fileURLToPath(import.meta.url));
+export const uiDir = join(here, '..', '..', 'ui');
+
+const JSON_LIMIT = 256 * 1024;
+const AUDIO_LIMIT = 25 * 1024 * 1024;
+const SESSION_RE = /^[a-z0-9-]{6,64}$/;
+
+export interface ServeOptions { host?: string; port?: number; /** додаткові дозволені значення заголовка Host (без порту) */ allowHosts?: string[] }
+
+const STATIC: Record<string, { file: string; type: string }> = {
+  '/': { file: 'index.html', type: 'text/html; charset=utf-8' },
+  '/app.js': { file: 'app.js', type: 'text/javascript; charset=utf-8' },
+  '/app.css': { file: 'app.css', type: 'text/css; charset=utf-8' },
+  '/favicon.svg': { file: 'favicon.svg', type: 'image/svg+xml' },
+};
+
+const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; media-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+const HTTP_STATUS: Record<string, number> = { bad_request: 400, auth: 502, not_found: 404, rate_limit: 429, unavailable: 503, config: 500, timeout: 504, network: 502, server: 502, protocol: 502, aborted: 499 };
+
+class HttpError extends Error { constructor(readonly status: number, readonly code: string, message: string) { super(message); } }
+
+export function createMentorServer(app: App, o: ServeOptions = {}): Server {
+  const allowed = new Set(['localhost', '127.0.0.1', '[::1]', ...(o.allowHosts ?? [])]);
+  const cache = new Map<string, Buffer>();
+  const asset = (name: string): Buffer => {
+    let b = cache.get(name);
+    if (!b) { b = readFileSync(join(uiDir, name)); cache.set(name, b); }
+    return b;
+  };
+
+  const server = httpCreateServer((req, res) => {
+    handle(req, res).catch((e) => fail(res, e));
+  });
+
+  function port(): number { return (server.address() as AddressInfo | null)?.port ?? o.port ?? 0; }
+
+  /** Захист від DNS rebinding: приймаємо лише очікуваний Host. */
+  function hostOk(h: string | undefined): boolean {
+    if (!h) return false;
+    try {
+      const u = new URL(`http://${h}`);
+      return allowed.has(u.hostname) && (u.port || '80') === String(port());
+    } catch { return false; }
+  }
+
+  function guard(req: IncomingMessage): void {
+    if (!hostOk(req.headers.host)) throw new HttpError(403, 'forbidden', 'Недозволений заголовок Host');
+    const site = req.headers['sec-fetch-site'];
+    if (typeof site === 'string' && site !== 'same-origin' && site !== 'none') throw new HttpError(403, 'forbidden', 'Міжсайтові запити заборонені');
+    const method = req.method ?? 'GET';
+    if (method !== 'GET' && method !== 'HEAD') {
+      const origin = req.headers.origin;
+      if (origin !== undefined && origin !== `http://${req.headers.host}`) throw new HttpError(403, 'forbidden', 'Недозволений Origin');
+    }
+  }
+
+  async function body(req: IncomingMessage, limit: number): Promise<Buffer> {
+    const declared = Number(req.headers['content-length'] ?? 0);
+    if (declared > limit) throw new HttpError(413, 'too_large', 'Тіло запиту завелике');
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const c of req) {
+      const b = c as Buffer;
+      size += b.length;
+      if (size > limit) throw new HttpError(413, 'too_large', 'Тіло запиту завелике');
+      chunks.push(b);
+    }
+    return Buffer.concat(chunks);
+  }
+
+  async function jsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+    const ct = (req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
+    if (ct !== 'application/json') throw new HttpError(415, 'unsupported_media', 'Потрібен Content-Type: application/json');
+    const raw = await body(req, JSON_LIMIT);
+    if (raw.length === 0) return {};
+    let j: unknown;
+    try { j = JSON.parse(raw.toString('utf8')); } catch { throw new HttpError(400, 'bad_request', 'Некоректний JSON'); }
+    if (typeof j !== 'object' || j === null || Array.isArray(j)) throw new HttpError(400, 'bad_request', 'Очікується JSON-об’єкт');
+    return j as Record<string, unknown>;
+  }
+
+  function baseHeaders(extra: Record<string, string> = {}): Record<string, string> {
+    return { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'cross-origin-resource-policy': 'same-origin', ...extra };
+  }
+
+  function sendJson(res: ServerResponse, status: number, data: unknown): void {
+    const b = Buffer.from(JSON.stringify(data));
+    res.writeHead(status, baseHeaders({ 'content-type': 'application/json; charset=utf-8', 'content-length': String(b.length) }));
+    res.end(b);
+  }
+
+  function fail(res: ServerResponse, e: unknown): void {
+    let status = 500; let code = 'internal'; let message = 'Внутрішня помилка';
+    if (e instanceof HttpError) { status = e.status; code = e.code; message = e.message; }
+    else if (e instanceof MentorError) { status = HTTP_STATUS[e.code] ?? 500; code = e.code; message = e.message; }
+    else message = errMessage(e);
+    if (res.headersSent) {
+      // потік уже відкрито: повідомляємо подією, якщо це SSE
+      try { res.write(`event: error\ndata: ${JSON.stringify({ code, message })}\n\n`); } catch { /* клієнт пішов */ }
+      res.end();
+      return;
+    }
+    sendJson(res, status, { error: { code, message } });
+  }
+
+  interface Sse { send(event: string, data: unknown): void; end(): void; signal: AbortSignal }
+  function openSse(req: IncomingMessage, res: ServerResponse): Sse {
+    res.writeHead(200, baseHeaders({ 'content-type': 'text/event-stream; charset=utf-8', connection: 'keep-alive', 'x-accel-buffering': 'no' }));
+    const ac = new AbortController();
+    res.on('close', () => { if (!res.writableEnded) ac.abort(); });
+    return {
+      signal: ac.signal,
+      send: (event, data) => { if (!res.writableEnded && !res.destroyed) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); },
+      end: () => { if (!res.writableEnded) res.end(); },
+    };
+  }
+
+  const wantsStream = (u: URL): boolean => u.searchParams.get('stream') === '1';
+
+  /* ───── розбір вводу ───── */
+
+  function parseGoal(raw: unknown): StartGoal {
+    if (typeof raw !== 'object' || raw === null) throw new HttpError(400, 'bad_request', 'goal: очікується об’єкт');
+    const g = raw as Record<string, unknown>;
+    switch (g['type']) {
+      case 'lesson': if (typeof g['id'] === 'string') return { type: 'lesson', id: g['id'] }; break;
+      case 'path': if (typeof g['id'] === 'string') return { type: 'path', id: g['id'] }; break;
+      case 'problem': if (Number.isInteger(g['index'])) return { type: 'problem', index: g['index'] as number }; break;
+      case 'free': if (typeof g['text'] === 'string' && g['text'].trim()) return { type: 'free', text: g['text'].trim().slice(0, 300) } satisfies Goal; break;
+      case 'review': return { type: 'review' };
+    }
+    throw new HttpError(400, 'bad_request', 'goal: невідомий тип або бракує полів');
+  }
+
+  function parseInput(raw: unknown): Input {
+    if (raw === undefined) return {};
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new HttpError(400, 'bad_request', 'input: очікується об’єкт');
+    const r = raw as Record<string, unknown>;
+    const out: Input = {};
+    if (r['choice'] !== undefined) { if (!Number.isInteger(r['choice'])) throw new HttpError(400, 'bad_request', 'input.choice: ціле число'); out.choice = r['choice'] as number; }
+    if (r['text'] !== undefined) { if (typeof r['text'] !== 'string') throw new HttpError(400, 'bad_request', 'input.text: рядок'); out.text = r['text'].slice(0, 4000); }
+    if (r['ack'] !== undefined) { if (r['ack'] !== 'ok' && r['ack'] !== 'unclear' && r['ack'] !== 'skip') throw new HttpError(400, 'bad_request', 'input.ack: ok | unclear | skip'); out.ack = r['ack']; }
+    if (r['hint'] !== undefined) out.hint = r['hint'] === true;
+    if (r['dontKnow'] !== undefined) out.dontKnow = r['dontKnow'] === true;
+    return out;
+  }
+
+  function sessionId(m: RegExpMatchArray): string {
+    const id = m[1]!;
+    if (!SESSION_RE.test(id)) throw new HttpError(404, 'not_found', 'Сесію не знайдено');
+    return id;
+  }
+
+  /* ───── маршрути ───── */
+
+  async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    guard(req);
+    const method = req.method ?? 'GET';
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    const path = url.pathname;
+
+    if ((method === 'GET' || method === 'HEAD') && STATIC[path]) {
+      const s = STATIC[path]!;
+      const b = asset(s.file);
+      res.writeHead(200, baseHeaders({ 'content-type': s.type, 'content-length': String(b.length), ...(s.type.startsWith('text/html') ? { 'content-security-policy': CSP } : {}) }));
+      res.end(method === 'HEAD' ? undefined : b);
+      return;
+    }
+    if (!path.startsWith('/api/')) throw new HttpError(404, 'not_found', 'Не знайдено');
+
+    let m: RegExpMatchArray | null;
+    if (method === 'GET') {
+      if (path === '/api/status') return sendJson(res, 200, app.status());
+      if (path === '/api/guide') return sendJson(res, 200, app.guideIndex());
+      if (path === '/api/progress') return sendJson(res, 200, app.tutor.progress());
+      if (path === '/api/sessions') return sendJson(res, 200, { sessions: app.store.listSessions().sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 30) });
+      if ((m = path.match(/^\/api\/session\/([^/]+)$/))) {
+        const r = app.tutor.current(sessionId(m));
+        if (!r) throw new HttpError(404, 'not_found', 'Сесію не знайдено');
+        return sendJson(res, 200, r);
+      }
+      throw new HttpError(404, 'not_found', 'Не знайдено');
+    }
+
+    if (method !== 'POST') throw new HttpError(405, 'method_not_allowed', 'Метод не підтримується');
+
+    if (path === '/api/session') {
+      const j = await jsonBody(req);
+      const goal = parseGoal(j['goal']);
+      return sendJson(res, 200, await app.tutor.start(goal, { skipProbe: j['skipProbe'] === true }));
+    }
+    if ((m = path.match(/^\/api\/session\/([^/]+)\/step$/))) {
+      const id = sessionId(m);
+      const j = await jsonBody(req);
+      const input = parseInput(j['input']);
+      if (wantsStream(url)) {
+        const sse = openSse(req, res);
+        try { sse.send('result', await app.tutor.advance(id, input, (t) => sse.send('delta', { text: t }))); }
+        catch (e) { sse.send('error', e instanceof MentorError ? { code: e.code, message: e.message } : { code: 'internal', message: errMessage(e) }); }
+        sse.end();
+        return;
+      }
+      return sendJson(res, 200, await app.tutor.advance(id, input));
+    }
+    if (path === '/api/ask') {
+      const j = await jsonBody(req);
+      const q = typeof j['question'] === 'string' ? j['question'].trim().slice(0, 1000) : '';
+      if (!q) throw new HttpError(400, 'bad_request', 'question: непорожній рядок');
+      const lessonId = typeof j['lessonId'] === 'string' && app.guide.byId.has(j['lessonId']) ? j['lessonId'] : undefined;
+      if (wantsStream(url)) {
+        const sse = openSse(req, res);
+        try { sse.send('result', await app.tutor.ask(q, { ...(lessonId ? { lessonId } : {}), onDelta: (t) => sse.send('delta', { text: t }), signal: sse.signal })); }
+        catch (e) { sse.send('error', e instanceof MentorError ? { code: e.code, message: e.message } : { code: 'internal', message: errMessage(e) }); }
+        sse.end();
+        return;
+      }
+      return sendJson(res, 200, await app.tutor.ask(q, lessonId ? { lessonId } : {}));
+    }
+    if (path === '/api/routing') {
+      const j = await jsonBody(req);
+      app.setRouting(j);
+      return sendJson(res, 200, app.status());
+    }
+    if ((m = path.match(/^\/api\/connectors\/([a-z0-9_-]{1,40})\/test$/))) {
+      await body(req, 1024);
+      return sendJson(res, 200, await app.testConnector(m[1]!));
+    }
+    if (path === '/api/stt') {
+      const wh = app.whisper;
+      if (!wh) throw new HttpError(404, 'not_found', 'Розпізнавання мовлення не налаштовано (services.whisper)');
+      if (app.whisperKind === 'cloud' && !app.router.getRouting().allowCloud) throw new HttpError(403, 'cloud_blocked', 'Whisper розташований у хмарі, а allowCloud=false: аудіо не надсилається');
+      const ct = (req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
+      if (!ct.startsWith('audio/') && ct !== 'application/octet-stream' && ct !== 'video/webm') throw new HttpError(415, 'unsupported_media', 'Потрібен Content-Type: audio/*');
+      const audio = await body(req, AUDIO_LIMIT);
+      if (audio.length < 200) throw new HttpError(400, 'bad_request', 'Аудіо порожнє або надто коротке');
+      const text = await wh.transcribe(audio, { mime: ct, filename: ct.includes('ogg') ? 'speech.ogg' : ct.includes('mp4') ? 'speech.mp4' : 'speech.webm', language: url.searchParams.get('lang')?.slice(0, 5) ?? 'uk' });
+      return sendJson(res, 200, { text });
+    }
+    throw new HttpError(404, 'not_found', 'Не знайдено');
+  }
+
+  return server;
+}
+
+/** Запускає сервер; повертає реальну адресу (порт 0 → вільний порт). */
+export function listen(server: Server, host: string, port: number): Promise<{ host: string; port: number }> {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, host, () => { server.off('error', reject); resolve({ host, port: (server.address() as AddressInfo).port }); });
+  });
+}

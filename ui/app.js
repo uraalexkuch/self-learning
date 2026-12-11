@@ -1,0 +1,446 @@
+'use strict';
+/* Наставник: клієнт без залежностей. Увесь текст моделі виводиться через textContent (без innerHTML). */
+
+const state = { status: null, guide: null, progress: null, sessions: [], session: null, feedback: null, notice: null, error: null, busy: false, live: null, tab: 'path', skipProbe: false, askOpen: false, ask: { busy: false, answer: null, sources: [], live: null, error: null, q: '' }, drafts: {} };
+
+/* ───────── утиліти ───────── */
+
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'text') el.textContent = v;
+    else if (k === 'htmlFor') el.htmlFor = v;
+    else if (k in el && !k.includes('-')) { try { el[k] = v; } catch { el.setAttribute(k, v); } }
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat(Infinity)) { if (kid == null || kid === false) continue; el.append(kid.nodeType ? kid : document.createTextNode(String(kid))); }
+  return el;
+}
+
+async function api(method, path, body) {
+  const r = await fetch(path, { method, headers: body !== undefined ? { 'content-type': 'application/json' } : {}, body: body !== undefined ? JSON.stringify(body) : undefined });
+  const j = await r.json().catch(() => null);
+  if (!r.ok) throw new Error((j && j.error && j.error.message) || `Помилка ${r.status}`);
+  return j;
+}
+
+async function stream(path, body, onDelta) {
+  const r = await fetch(path + '?stream=1', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  if (!r.ok) { const j = await r.json().catch(() => null); throw new Error((j && j.error && j.error.message) || `Помилка ${r.status}`); }
+  const reader = r.body.getReader(); const dec = new TextDecoder();
+  let buf = ''; let result = null;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf('\n\n')) >= 0) {
+      const block = buf.slice(0, i); buf = buf.slice(i + 2);
+      const ev = /^event: (.*)$/m.exec(block); const data = /^data: (.*)$/m.exec(block);
+      if (!ev || !data) continue;
+      const d = JSON.parse(data[1]);
+      if (ev[1] === 'delta') onDelta(d.text);
+      else if (ev[1] === 'result') result = d;
+      else if (ev[1] === 'error') throw new Error(d.message);
+    }
+  }
+  if (!result) throw new Error('З’єднання перервано. Оновіть сторінку: стан сесії збережено.');
+  return result;
+}
+
+/* Безпечний мінімальний markdown: абзаци, списки, заголовки, **жирний**, `код`, блоки коду. Посилання не створюються. */
+function inline(text) {
+  const out = []; const re = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*\s][^*]*\*)/g; let last = 0; let m;
+  while ((m = re.exec(text))) {
+    if (m.index > last) out.push(text.slice(last, m.index));
+    const t = m[0];
+    out.push(t[0] === '`' ? h('code', null, t.slice(1, -1)) : t.startsWith('**') ? h('strong', null, t.slice(2, -2)) : h('em', null, t.slice(1, -1)));
+    last = m.index + t.length;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}
+function md(src) {
+  const root = h('div', { class: 'md' });
+  const lines = String(src || '').replace(/\r/g, '').split('\n');
+  let i = 0;
+  while (i < lines.length) {
+    const ln = lines[i];
+    if (/^```/.test(ln)) { const buf = []; i++; while (i < lines.length && !/^```/.test(lines[i])) buf.push(lines[i++]); i++; root.append(h('pre', null, h('code', null, buf.join('\n')))); continue; }
+    const hm = /^(#{1,4})\s+(.*)$/.exec(ln);
+    if (hm) { root.append(h(hm[1].length <= 2 ? 'h3' : 'h4', null, inline(hm[2]))); i++; continue; }
+    if (/^\s*[-*•]\s+/.test(ln)) { const ul = h('ul'); while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i])) ul.append(h('li', null, inline(lines[i++].replace(/^\s*[-*•]\s+/, '')))); root.append(ul); continue; }
+    if (/^\s*\d+[.)]\s+/.test(ln)) { const ol = h('ol'); while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) ol.append(h('li', null, inline(lines[i++].replace(/^\s*\d+[.)]\s+/, '')))); root.append(ol); continue; }
+    if (!ln.trim()) { i++; continue; }
+    const buf = [ln]; i++;
+    while (i < lines.length && lines[i].trim() && !/^(```|#{1,4}\s|\s*[-*•]\s|\s*\d+[.)]\s)/.test(lines[i])) buf.push(lines[i++]);
+    root.append(h('p', null, inline(buf.join(' '))));
+  }
+  return root;
+}
+
+const pct = (x) => Math.round(x * 100) + '%';
+const lessonTitle = (id) => { const l = state.guide && state.guide.lessons.find((x) => x.id === id); return l ? l.t : id; };
+
+/* ───────── стан і завантаження ───────── */
+
+async function refreshStatus() { try { state.status = await api('GET', '/api/status'); } catch (e) { state.error = e.message; } }
+async function refreshProgress() { try { state.progress = await api('GET', '/api/progress'); } catch { /* не критично */ } }
+async function refreshSessions() { try { state.sessions = (await api('GET', '/api/sessions')).sessions; } catch { /* не критично */ } }
+
+async function init() {
+  try {
+    [state.status, state.guide, state.progress] = await Promise.all([api('GET', '/api/status'), api('GET', '/api/guide'), api('GET', '/api/progress')]);
+    await refreshSessions();
+    const saved = sessionStorageGet('mentor.session');
+    if (saved) { try { applyResult(await api('GET', '/api/session/' + saved), true); } catch { sessionStorageSet('mentor.session', ''); } }
+  } catch (e) { state.error = e.message; }
+  render();
+}
+function sessionStorageGet(k) { try { return sessionStorage.getItem(k) || ''; } catch { return ''; } }
+function sessionStorageSet(k, v) { try { sessionStorage.setItem(k, v); } catch { /* приватний режим */ } }
+
+function applyResult(res, keep) {
+  state.session = res;
+  if (!keep) { state.feedback = res.feedback || null; state.notice = res.notice || null; }
+  state.error = null;
+  sessionStorageSet('mentor.session', res.sessionId);
+}
+
+/* ───────── дії ───────── */
+
+async function startGoal(goal, opts = {}) {
+  if (state.busy) return;
+  state.busy = true; state.error = null; render();
+  try { applyResult(await api('POST', '/api/session', { goal, skipProbe: !!(opts.skipProbe ?? state.skipProbe) })); state.feedback = null; }
+  catch (e) { state.error = e.message; }
+  finally { state.busy = false; render(); focusMain(); await refreshProgress(); await refreshSessions(); }
+}
+
+async function resume(id) {
+  try { applyResult(await api('GET', '/api/session/' + id), true); state.feedback = null; } catch (e) { state.error = e.message; }
+  render(); focusMain();
+}
+
+async function step(input) {
+  if (state.busy || !state.session) return;
+  state.busy = true; state.live = null; state.error = null; render();
+  const id = state.session.sessionId;
+  try {
+    applyResult(await stream(`/api/session/${id}/step`, { input }, (t) => { state.live = (state.live || '') + t; paintLive(); }));
+  } catch (e) {
+    state.error = e.message;
+    try { applyResult(await api('GET', '/api/session/' + id), true); } catch { /* залишаємо як є */ }
+  } finally { state.busy = false; state.live = null; render(); focusMain(); await refreshProgress(); }
+}
+
+function leave() { state.session = null; state.feedback = null; state.notice = null; sessionStorageSet('mentor.session', ''); refreshSessions().then(render); render(); }
+
+function focusMain() { const m = document.getElementById('main'); if (m) { const f = m.querySelector('[data-autofocus]'); (f || m).focus({ preventScroll: false }); } }
+
+/* ───────── загальні частини ───────── */
+
+function renderTop() {
+  const s = state.status;
+  const top = document.getElementById('top'); top.replaceChildren(
+    h('button', { class: 'brand', onclick: () => leave(), 'aria-label': 'На головну' }, h('img', { src: '/favicon.svg', alt: '' }), 'Наставник'),
+    h('span', { class: 'muted small' }, 'Системний дизайн'),
+    h('span', { class: 'spacer' }),
+    s && h('span', { class: 'pill ' + (s.mode === 'model' ? 'model' : 'offline'), title: s.mode === 'model' ? 'Пояснення й оцінювання виконує модель' : 'Модель не підключена: матеріал уроків, оцінка за збігом понять' }, s.mode === 'model' ? '● модель підключена' : '○ без моделі'),
+    s && h('span', { class: 'pill ' + (s.allowCloud ? 'cloud' : 'local'), title: s.allowCloud ? 'Дані навчання можуть надсилатись у хмарні API' : 'Дані не залишають ваш комп’ютер' }, s.allowCloud ? 'хмара дозволена' : 'приватно'),
+    h('button', { onclick: openSettings }, 'Підключення'),
+  );
+}
+
+function errorBox() { return state.error && h('div', { class: 'error', role: 'alert' }, state.error); }
+function noticeBox() { return state.notice && h('div', { class: 'notice', role: 'status' }, state.notice); }
+
+function feedbackBox() {
+  const f = state.feedback; if (!f) return null;
+  const label = { correct: 'Правильно', partial: 'Частково', wrong: 'Не зовсім', hint: 'Підказка', info: 'Зверніть увагу' }[f.kind] || '';
+  return h('div', { class: 'fb ' + f.kind, role: 'status' },
+    f.kind !== 'info' && f.kind !== 'hint' && h('div', { class: 't' }, label),
+    md(f.text),
+    f.explanation && h('details', { open: f.kind === 'wrong' || f.kind === 'partial' }, h('summary', null, 'Пояснення'), md(f.explanation)),
+    f.missing && f.missing.length ? h('div', { class: 'small' }, h('b', null, 'Чого не вистачило: '), f.missing.join('; ')) : null,
+  );
+}
+
+const PHASES = [['measure', 'Діагностика'], ['plan', 'План'], ['teach', 'Навчання'], ['practice', 'Практика'], ['done', 'Підсумок']];
+function stepper(phase) {
+  if (phase === 'review') return h('ol', { class: 'stepper', 'aria-label': 'Етапи' }, h('li', { class: 'on' }, 'Повторення'), h('li', null, 'Підсумок'));
+  const idx = PHASES.findIndex((p) => p[0] === phase);
+  return h('ol', { class: 'stepper', 'aria-label': 'Етапи' }, PHASES.map(([k, t], i) => h('li', { class: i === idx ? 'on' : i < idx ? 'past' : '', 'aria-current': i === idx ? 'step' : null }, t)));
+}
+
+function micButton(ta) {
+  const w = state.status && state.status.services.whisper;
+  if (!w || !w.enabled || w.blocked || !(navigator.mediaDevices && window.MediaRecorder)) return null;
+  let rec = null; let chunks = [];
+  const btn = h('button', { type: 'button', class: 'ghost', 'aria-pressed': 'false', title: 'Надиктувати відповідь (розпізнавання через ваш Whisper)' }, '🎤 Надиктувати');
+  btn.addEventListener('click', async () => {
+    if (rec && rec.state === 'recording') { rec.stop(); return; }
+    try {
+      const stream0 = await navigator.mediaDevices.getUserMedia({ audio: true });
+      rec = new MediaRecorder(stream0); chunks = [];
+      rec.ondataavailable = (e) => chunks.push(e.data);
+      rec.onstop = async () => {
+        stream0.getTracks().forEach((t) => t.stop());
+        btn.setAttribute('aria-pressed', 'false'); btn.textContent = '… розпізнаю'; btn.disabled = true;
+        try {
+          const blob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' });
+          const r = await fetch('/api/stt?lang=uk', { method: 'POST', headers: { 'content-type': blob.type.split(';')[0] || 'audio/webm' }, body: blob });
+          const j = await r.json();
+          if (!r.ok) throw new Error(j.error && j.error.message);
+          ta.value = (ta.value ? ta.value.trimEnd() + ' ' : '') + j.text; ta.dispatchEvent(new Event('input'));
+        } catch (e) { state.error = 'Розпізнавання: ' + e.message; render(); }
+        btn.disabled = false; btn.textContent = '🎤 Надиктувати';
+      };
+      rec.start(); btn.setAttribute('aria-pressed', 'true'); btn.textContent = '■ Зупинити запис';
+    } catch (e) { state.error = 'Мікрофон недоступний: ' + e.message; render(); }
+  });
+  return btn;
+}
+
+function textInput(key, placeholder, rows) {
+  const ta = h('textarea', { placeholder, rows: rows || 5, 'aria-label': placeholder, 'data-autofocus': true, oninput: () => { state.drafts[key] = ta.value; } });
+  ta.value = state.drafts[key] || '';
+  return ta;
+}
+
+/* ───────── головний екран ───────── */
+
+function homeView() {
+  const g = state.guide; const p = state.progress;
+  const known = p ? p.known : 0; const total = g ? g.lessons.length : 40;
+  const unfinished = state.sessions.filter((s) => s.phase !== 'done').slice(0, 3);
+  const root = h('div', null,
+    h('h1', null, 'Чого хочете навчитись?'),
+    h('p', { class: 'muted' }, 'Наставник спершу з’ясує, що ви вже знаєте, складе план лише з потрібних уроків, пояснить, перевірить і дасть практичні задачі.'),
+    errorBox(), noticeBox(),
+    h('div', { class: 'card' },
+      h('div', { class: 'row' },
+        h('div', null, h('b', null, `Засвоєно ${known} із ${total} уроків`), h('div', { class: 'bar', role: 'progressbar', 'aria-valuenow': known, 'aria-valuemin': 0, 'aria-valuemax': total, style: 'margin-top:.35rem;width:220px' }, h('i', { style: `width:${(known / total) * 100}%` }))),
+        h('span', { class: 'spacer' }),
+        p && p.due > 0 ? h('button', { class: 'primary', onclick: () => startGoal({ type: 'review' }), disabled: state.busy }, `Повторити (${p.due})`) : h('span', { class: 'muted small' }, 'Повторень на сьогодні немає'),
+      ),
+      unfinished.length ? h('div', { style: 'margin-top:.8rem' }, h('span', { class: 'small muted' }, 'Незавершені сесії: '), unfinished.map((s) => h('button', { class: 'link', onclick: () => resume(s.id) }, s.title || 'Сесія', ' · '))) : null,
+    ),
+    tabsView(),
+    h('label', { class: 'check small muted' }, h('input', { type: 'checkbox', checked: state.skipProbe, onchange: (e) => { state.skipProbe = e.target.checked; } }), 'Пропустити діагностику (я сам оціню, що вже знаю)'),
+    h('details', { class: 'ask', open: state.askOpen, ontoggle: (e) => { state.askOpen = e.target.open; } }, h('summary', null, 'Запитати про щось із посібника'), askView()),
+  );
+  return root;
+}
+
+function tabsView() {
+  const g = state.guide; if (!g) return h('p', { class: 'muted' }, 'Завантаження…');
+  const tabs = [['path', 'Шлях'], ['lesson', 'Урок'], ['problem', 'Проблема'], ['free', 'Свій запит']];
+  const body = state.tab === 'path' ? h('div', { class: 'grid' }, g.paths.map((p) => h('button', { class: 'goal card', style: 'margin:0', disabled: state.busy, onclick: () => startGoal({ type: 'path', id: p.id }) }, h('b', null, p.t), h('span', { class: 'muted small' }, p.d), h('span', { class: 'small' }, `${p.ids.length} уроків · ≈${p.ids.reduce((a, id) => a + ((g.lessons.find((l) => l.id === id) || {}).min || 0), 0)} хв`))))
+    : state.tab === 'lesson' ? lessonPicker()
+    : state.tab === 'problem' ? h('div', { class: 'col' }, g.problems.map((p) => h('button', { class: 'goal card', style: 'margin:0', disabled: state.busy, onclick: () => startGoal({ type: 'problem', index: p.index }) }, h('b', null, p.symptom), h('span', { class: 'muted small' }, p.lessons.map(lessonTitle).join(' · ')))))
+    : freeForm();
+  return h('div', null, h('div', { class: 'tabs', role: 'tablist' }, tabs.map(([k, t]) => h('button', { role: 'tab', 'aria-selected': String(state.tab === k), onclick: () => { state.tab = k; render(); } }, t))), h('div', { style: 'margin-top:14px', role: 'tabpanel' }, body));
+}
+
+function lessonPicker() {
+  const g = state.guide; const st = new Map((state.progress ? state.progress.lessons : []).map((l) => [l.id, l]));
+  return h('div', null, g.chapters.map((ch) => {
+    const ls = g.lessons.filter((l) => l.ch === ch.n); if (!ls.length) return null;
+    return h('div', null, h('h3', null, `${ch.n}. ${ch.t}`), h('div', { class: 'chips' }, ls.map((l) => {
+      const s = st.get(l.id) || {};
+      return h('button', { class: 'chip', disabled: state.busy, title: `${l.lead}\n≈${l.min} хв`, onclick: () => startGoal({ type: 'lesson', id: l.id }) },
+        h('span', { class: 'dot ' + (s.status || '') + (s.inferred ? ' inferred' : ''), 'aria-hidden': 'true' }), l.t, h('span', { class: 'sr' }, ' — ' + ({ unknown: 'не вивчено', learning: 'вивчається', known: 'відомо', mastered: 'засвоєно' }[s.status || 'unknown'])));
+    })));
+  }), h('p', { class: 'small muted' }, 'Позначки: ○ невідомо · ◐ вивчається · ● відомо. Пунктирна позначка означає припущення за пов’язаними уроками, а не пряму перевірку.'));
+}
+
+function freeForm() {
+  const input = h('input', { type: 'text', placeholder: 'Наприклад: як працює кворум у реплікації', 'aria-label': 'Свій запит', maxLength: 300, 'data-autofocus': true });
+  const go = () => { const t = input.value.trim(); if (t) startGoal({ type: 'free', text: t }); };
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
+  return h('div', { class: 'row' }, h('div', { style: 'flex:1;min-width:240px' }, input), h('button', { class: 'primary', disabled: state.busy, onclick: go }, 'Почати'));
+}
+
+/* ───────── сесія ───────── */
+
+function sessionView() {
+  const s = state.session; const t = s.turn;
+  const root = h('div', null, stepper(s.phase), errorBox(), noticeBox());
+  if (state.busy && state.live != null) { root.append(h('div', { class: 'card' }, h('div', { class: 'meta' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), 'Наставник пояснює…'), h('div', { id: 'live', class: 'live' }, md(state.live)))); return root; }
+  if (state.busy) { root.append(h('div', { class: 'card', role: 'status' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), ' Думаю… (локальним моделям може знадобитись хвилина)')); return root; }
+  const fb = feedbackBox(); if (fb) root.append(fb);
+  root.append(turnView(t));
+  if (t.type !== 'summary') root.append(h('details', { class: 'ask', open: state.askOpen, ontoggle: (e) => { state.askOpen = e.target.open; } }, h('summary', null, 'Є питання по темі?'), askView(t.lessonId || (t.q && t.q.lessonId))));
+  root.append(h('p', null, h('button', { class: 'link', onclick: leave }, '← Вийти до вибору теми (сесію збережено)')));
+  return root;
+}
+
+function paintLive() { const el = document.getElementById('live'); if (!el) { render(); return; } el.replaceChildren(md(state.live)); }
+
+function turnView(t) {
+  switch (t.type) {
+    case 'probe': case 'check': case 'review': return questionView(t);
+    case 'plan': return planView(t);
+    case 'predict': return predictView(t);
+    case 'explain': return explainView(t);
+    case 'practice': return practiceView(t);
+    case 'summary': return summaryView(t.summary);
+    default: return h('div', { class: 'card' }, md(t.text || ''));
+  }
+}
+
+function questionView(t) {
+  const q = t.q; const label = { probe: 'Діагностика', check: t.repair ? 'Перевірка ще раз' : 'Перевірка', review: 'Повторення' }[t.type];
+  let chosen = -1; let submit; const key = 'q:' + q.id;
+  const card = h('div', { class: 'card' }, h('div', { class: 'meta' }, h('b', null, label), `питання ${t.n} із ${t.of}`, h('span', null, '· ', q.lessonTitle)), h('div', { class: 'prompt', id: 'qp' }, q.prompt));
+  if (q.kind === 'mc') {
+    const list = h('ul', { class: 'options', role: 'radiogroup', 'aria-labelledby': 'qp' });
+    const items = q.options.map((o, i) => { const b = h('button', { type: 'button', class: 'opt', role: 'radio', 'aria-checked': 'false', onclick: () => select(i) }, h('span', { class: 'k' }, i + 1), h('span', null, o)); list.append(h('li', null, b)); return b; });
+    const select = (i) => { chosen = i; items.forEach((b, j) => b.setAttribute('aria-checked', String(j === i))); submit.disabled = false; };
+    submit = h('button', { class: 'primary', disabled: true, onclick: () => step({ choice: chosen }) }, 'Відповісти');
+    items[0] && items[0].setAttribute('data-autofocus', '');
+    card.append(list, h('div', { class: 'row' }, submit, h('button', { class: 'ghost', onclick: () => step({ dontKnow: true }) }, 'Не знаю')));
+    card.addEventListener('keydown', (e) => { const n = Number(e.key); if (n >= 1 && n <= q.options.length && e.target.tagName !== 'TEXTAREA') select(n - 1); if (e.key === 'Enter' && chosen >= 0 && !submit.disabled && e.target.tagName !== 'BUTTON') step({ choice: chosen }); });
+  } else {
+    const ta = textInput(key, 'Ваша відповідь своїми словами…');
+    submit = h('button', { class: 'primary', onclick: () => { const v = ta.value.trim(); if (!v) { ta.focus(); return; } state.drafts[key] = ''; step({ text: v }); } }, 'Відповісти');
+    card.append(ta, h('div', { class: 'row', style: 'margin-top:.6rem' }, submit, micButton(ta), h('button', { class: 'ghost', onclick: () => step({ dontKnow: true }) }, 'Не знаю')));
+  }
+  return card;
+}
+
+function planView(t) {
+  const p = t.plan;
+  const card = h('div', { class: 'card' }, h('h2', { style: 'margin-top:0' }, 'Ваш план'), h('p', { class: 'muted' }, p.steps.length ? `${p.steps.length} ${p.steps.length === 1 ? 'урок' : 'уроків'} · приблизно ${p.totalMinutes} хв` : 'Усе потрібне вже відоме: можна одразу переходити до практики.'));
+  if (t.known.length) card.append(h('p', { class: 'small' }, h('b', null, 'Пропускаємо як відоме: '), t.known.map((k) => k.title).join(', ')));
+  if (p.steps.length) card.append(h('ol', { class: 'plan' }, p.steps.map((s) => h('li', null, h('span', null, h('b', null, s.title), ' ', h('span', { class: 'muted small' }, `· ${s.minutes} хв · ${s.reason === 'goal' ? 'ціль' : 'передумова'}`))))));
+  card.append(h('div', { class: 'row' }, p.steps.length ? h('button', { class: 'primary', 'data-autofocus': true, onclick: () => step({ ack: 'ok' }) }, 'Почати навчання') : null, h('button', { class: p.steps.length ? 'ghost' : 'primary', onclick: () => step({ ack: 'skip' }) }, 'Одразу до практики')));
+  return card;
+}
+
+function predictView(t) {
+  const key = 'p:' + t.lessonId; const ta = textInput(key, 'Ваші гіпотези…', 4);
+  return h('div', { class: 'card' }, h('div', { class: 'meta' }, h('b', null, 'Урок ' + t.n + ' із ' + t.of), '· ', t.title), h('div', { class: 'prompt' }, 'Спершу спробуйте самі'), md(t.prompt), ta,
+    h('div', { class: 'row', style: 'margin-top:.6rem' }, h('button', { class: 'primary', onclick: () => { const v = ta.value.trim(); state.drafts[key] = ''; step(v ? { text: v } : { ack: 'skip' }); } }, 'Далі — пояснення'), micButton(ta), h('button', { class: 'ghost', onclick: () => step({ ack: 'skip' }) }, 'Пропустити')));
+}
+
+function explainView(t) {
+  const key = 'u:' + t.lessonId + t.beat; const clar = h('input', { type: 'text', placeholder: 'Що саме незрозуміло? (необов’язково)', 'aria-label': 'Що саме незрозуміло', value: state.drafts[key] || '', oninput: (e) => { state.drafts[key] = e.target.value; } });
+  const last = t.beat + 1 >= t.beats;
+  return h('div', { class: 'card' }, h('div', { class: 'meta' }, h('b', null, `Урок ${t.n} із ${t.of}`), '· ', t.title, h('span', { class: 'pill' }, `частина ${t.beat + 1}/${t.beats}`)), md(t.markdown),
+    h('div', { class: 'row', style: 'margin-top:.8rem' }, h('button', { class: 'primary', 'data-autofocus': true, onclick: () => step({ ack: 'ok' }) }, last ? 'Зрозуміло — перевірити' : 'Зрозуміло — далі')),
+    t.canRetry ? h('div', { class: 'row', style: 'margin-top:.6rem' }, h('div', { style: 'flex:1;min-width:220px' }, clar), h('button', { onclick: () => { const v = clar.value.trim(); state.drafts[key] = ''; step(v ? { ack: 'unclear', text: v } : { ack: 'unclear' }); } }, 'Поясніть інакше')) : null);
+}
+
+function practiceView(t) {
+  const key = 'pr:' + t.index + t.prompt.length; const ta = textInput(key, 'Ваша відповідь: що перевірите, які механізми застосуєте і чому…', 8);
+  return h('div', { class: 'card' }, h('div', { class: 'meta' }, h('b', null, 'Практика'), `задача ${t.index} із ${t.of}`), h('div', { class: 'chips', style: 'margin:.4rem 0' }, t.lessons.map((l) => h('span', { class: 'pill' }, l.title))), md(t.prompt), ta,
+    h('div', { class: 'row', style: 'margin-top:.6rem' }, h('button', { class: 'primary', onclick: () => { const v = ta.value.trim(); if (!v) { ta.focus(); return; } state.drafts[key] = ''; step({ text: v }); } }, 'Надіслати відповідь'), micButton(ta),
+      h('button', { disabled: t.hints >= t.maxHints, onclick: () => step({ hint: true }) }, `Підказка (${t.hints}/${t.maxHints})`), h('button', { class: 'ghost', onclick: () => step({ dontKnow: true }) }, 'Не знаю')));
+}
+
+function summaryView(sum) {
+  const rows = sum.lessons.map((l) => h('tr', null, h('td', null, l.title), h('td', null, h('div', { class: 'bar', title: `було ${pct(l.before)}, стало ${pct(l.after)}` }, h('i', { class: 'before', style: `width:${l.before * 100}%` }), h('i', { style: `width:${l.after * 100}%;opacity:.85` }))), h('td', null, pct(l.before), ' → ', h('b', null, pct(l.after))), h('td', { class: 'muted small' }, { unknown: 'невідомо', learning: 'вивчається', known: 'відомо', mastered: 'засвоєно' }[l.status])));
+  return h('div', { class: 'card' }, h('h2', { style: 'margin-top:0' }, 'Підсумок'), sum.mode === 'offline' ? h('p', { class: 'small muted' }, 'Сесія пройшла без моделі: оцінки відкритих відповідей наближені (за збігом понять).') : null,
+    sum.lessons.length ? h('table', null, h('thead', null, h('tr', null, ['Урок', 'Прогрес', 'Було → стало', 'Статус'].map((x) => h('th', null, x)))), h('tbody', null, rows)) : null,
+    sum.weak.length ? h('div', null, h('h3', null, 'Варто повторити'), h('div', { class: 'chips' }, sum.weak.map((w) => h('button', { class: 'chip', onclick: () => startGoal({ type: 'lesson', id: w.id }, { skipProbe: true }) }, w.title)))) : null,
+    sum.next.length ? h('div', null, h('h3', null, 'Що далі'), h('div', { class: 'chips' }, sum.next.map((n) => h('button', { class: 'chip', onclick: () => startGoal({ type: 'lesson', id: n.id }) }, n.title, h('span', { class: 'muted small' }, ' · ' + n.reason))))) : null,
+    sum.due.length ? h('p', { class: 'small muted' }, 'Найближчі повторення: ', sum.due.map((d) => `${d.title} (${new Date(d.dueAt).toLocaleDateString('uk-UA')})`).join(', ')) : null,
+    h('div', { class: 'row', style: 'margin-top:1rem' }, h('button', { class: 'primary', 'data-autofocus': true, onclick: leave }, 'Обрати нову тему')));
+}
+
+/* ───────── запитання до посібника ───────── */
+
+function askView(lessonId) {
+  const a = state.ask;
+  const input = h('input', { id: 'ask-q', type: 'text', value: a.q, placeholder: 'Запитайте своїми словами…', 'aria-label': 'Питання до посібника', maxLength: 1000, oninput: (e) => { a.q = e.target.value; } });
+  const go = async () => {
+    const q = input.value.trim(); if (!q || a.busy) return;
+    a.busy = true; a.answer = null; a.sources = []; a.live = ''; a.error = null; render(true);
+    try {
+      const r = await stream('/api/ask', { question: q, ...(lessonId ? { lessonId } : {}) }, (t) => { a.live += t; paintAsk(); });
+      a.answer = r.answer; a.sources = r.sources || []; a.mode = r.mode; if (r.notice) a.error = r.notice;
+    } catch (e) { a.error = e.message; }
+    a.busy = false; a.live = null; render(true);
+  };
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
+  return h('div', { class: 'col', style: 'margin-top:.4rem' },
+    h('div', { class: 'row' }, h('div', { style: 'flex:1;min-width:220px' }, input), h('button', { disabled: a.busy, onclick: go }, 'Запитати')),
+    h('div', { id: 'ask-out', 'aria-live': 'polite' }, askOut()));
+}
+function askOut() {
+  const a = state.ask;
+  return h('div', null, a.busy && a.live === '' ? h('span', { class: 'spin' }) : null, a.live ? h('div', { class: 'live' }, md(a.live)) : null, a.answer ? md(a.answer) : null,
+    a.error ? h('div', { class: 'notice' }, a.error) : null,
+    a.sources && a.sources.length && !a.busy ? h('div', null, h('div', { class: 'small muted' }, 'Джерела з посібника:'), a.sources.map((s) => h('div', { class: 'src' }, `[${s.n}] ${s.title}`))) : null);
+}
+function paintAsk() { const el = document.getElementById('ask-out'); if (el) el.replaceChildren(askOut()); }
+
+/* ───────── підключення ───────── */
+
+async function openSettings() {
+  await refreshStatus();
+  const dlg = document.getElementById('settings');
+  dlg.replaceChildren(h('p', { class: 'muted' }, 'Завантаження…'));
+  if (!dlg.open) dlg.showModal();
+  renderSettings(dlg, { tests: {}, msg: null });
+}
+
+function renderSettings(dlg, ui) {
+  const s = state.status;
+  const routing = JSON.parse(JSON.stringify(s.routing));
+  const order = [...routing.strong, ...s.connectors.map((c) => c.id).filter((id) => !routing.strong.includes(id))];
+  const byId = new Map(s.connectors.map((c) => [c.id, c]));
+  let allow = routing.allowCloud;
+  const strong = new Set(routing.strong), cheap = new Set(routing.cheap), embed = new Set(routing.embed);
+
+  const allowBox = h('input', { type: 'checkbox', checked: allow, id: 'allow', onchange: (e) => { allow = e.target.checked; } });
+  const rows = order.map((id, idx) => {
+    const c = byId.get(id);
+    const cb = (set, label) => h('label', null, h('input', { type: 'checkbox', checked: set.has(id), onchange: (e) => { e.target.checked ? set.add(id) : set.delete(id); } }), label);
+    const res = ui.tests[id];
+    return h('div', { class: 'conn', 'data-id': id },
+      h('div', { class: 'row' }, h('b', null, c.label), h('span', { class: 'pill ' + (c.kind === 'cloud' ? 'cloud' : 'local') }, c.kind === 'cloud' ? 'хмара' : 'локально'), h('span', { class: 'pill' }, c.type), c.model ? h('span', { class: 'muted small' }, c.model) : h('span', { class: 'muted small' }, 'модель — за замовчуванням сервера'), h('span', { class: 'spacer' }),
+        h('button', { 'aria-label': 'Вище', disabled: idx === 0, onclick: () => { move(order, idx, -1); commit(dlg, ui, order, strong, cheap, embed, () => allow); } }, '▲'), h('button', { 'aria-label': 'Нижче', disabled: idx === order.length - 1, onclick: () => { move(order, idx, 1); commit(dlg, ui, order, strong, cheap, embed, () => allow); } }, '▼')),
+      h('div', { class: 'small muted' }, c.host, ' · ', c.hasKey ? 'ключ є' : (c.kind === 'cloud' ? 'ключа немає' : 'без ключа'), c.blocked ? ' · заблоковано політикою приватності' : '', c.stats.requests ? ` · запитів: ${c.stats.requests}, помилок: ${c.stats.failures}, токенів: ${c.stats.inputTokens}→${c.stats.outputTokens}` : ''),
+      c.stats.lastError ? h('div', { class: 'small', style: 'color:var(--bad)' }, 'Остання помилка: ' + c.stats.lastError) : null,
+      h('div', { class: 'row', style: 'margin-top:.4rem' }, cb(strong, 'пояснення й оцінка'), cb(cheap, 'службові завдання'), c.supportsEmbeddings ? cb(embed, 'ембедінги') : null,
+        h('button', { onclick: async (e) => { e.target.disabled = true; e.target.textContent = 'Перевіряю…'; try { ui.tests[id] = await api('POST', `/api/connectors/${id}/test`); } catch (err) { ui.tests[id] = { ok: false, detail: err.message, models: [], latencyMs: 0 }; } commit(dlg, ui, order, strong, cheap, embed, () => allow); } }, 'Перевірити')),
+      res ? h('div', { class: 'small', style: `margin-top:.4rem;color:var(--${res.ok ? 'ok' : 'bad'})` }, (res.ok ? '✓ ' : '✗ ') + res.detail + (res.ok ? ` (${res.latencyMs} мс)` : ''), res.models && res.models.length ? h('div', { class: 'muted' }, 'Моделі: ' + res.models.slice(0, 8).join(', ') + (res.models.length > 8 ? '…' : '')) : null) : null);
+  });
+  const svc = (name, v, hint) => h('div', { class: 'small' }, h('b', null, name + ': '), v.enabled ? `${v.host} · ${v.kind === 'cloud' ? 'хмара' : 'локально'}${v.blocked ? ' · заблоковано політикою приватності' : ''}${v.vectorError ? ' · помилка: ' + v.vectorError : ''}` : h('span', { class: 'muted' }, 'не налаштовано. ' + hint));
+
+  dlg.replaceChildren(...[
+    h('div', { class: 'row' }, h('h2', { id: 'settings-title', style: 'margin:0' }, 'Підключення моделей'), h('span', { class: 'spacer' }), h('button', { onclick: () => dlg.close() }, 'Закрити')),
+    h('div', { class: 'card' }, h('label', { class: 'row', htmlFor: 'allow' }, allowBox, h('b', null, 'Дозволити надсилати дані навчання в хмарні API')),
+      h('p', { class: 'small muted', style: 'margin:.4rem 0 0' }, 'Вимкнено: відповіді, питання й уривки посібника ніколи не залишають ваш комп’ютер; хмарні конектори не використовуються й навіть не перевіряються. Ввімкнено: запити йдуть до конекторів у порядку списку; локальні й хмарні можна комбінувати (наприклад, локальна модель основна, хмарна запасна).')),
+    h('p', { class: 'small muted' }, 'Порядок у списку = пріоритет. Запасний конектор вмикається лише якщо попередній недоступний до початку відповіді; частину відповіді від однієї моделі з іншою не зшиваємо.'),
+    rows,
+    h('h3', null, 'Сервіси'), svc('Qdrant (векторний пошук)', s.services.qdrant, 'Додайте services.qdrant у config.json; без нього працює лексичний пошук.'), svc('Whisper (голос)', s.services.whisper, 'Додайте services.whisper у config.json.'),
+    ui.msg ? h('div', { class: ui.msg.ok ? 'notice' : 'error', role: 'status', style: 'margin-top:12px' }, ui.msg.text) : null,
+    h('div', { class: 'row', style: 'margin-top:14px' }, h('button', { class: 'primary', onclick: async () => { try { state.status = await api('POST', '/api/routing', { strong: order.filter((i) => strong.has(i)), cheap: order.filter((i) => cheap.has(i)), embed: order.filter((i) => embed.has(i)), allowCloud: allowBox.checked }); ui.msg = { ok: true, text: 'Збережено.' }; renderTop(); } catch (e) { ui.msg = { ok: false, text: e.message }; } renderSettings(dlg, ui); } }, 'Зберегти'), h('span', { class: 'small muted' }, 'Ключі API задаються змінними середовища або командою «mentor key set <id>»: в інтерфейсі вони не вводяться й не показуються.')),
+  ].flat().filter(Boolean));
+}
+function move(arr, i, d) { const j = i + d; if (j < 0 || j >= arr.length) return; [arr[i], arr[j]] = [arr[j], arr[i]]; }
+/* Перерисовка з урахуванням незбережених змін: переносимо вибір у «status», не чіпаючи сервер */
+function commit(dlg, ui, order, strong, cheap, embed, allow) {
+  state.status = { ...state.status, routing: { strong: order.filter((i) => strong.has(i)), cheap: order.filter((i) => cheap.has(i)), embed: order.filter((i) => embed.has(i)), allowCloud: allow() } };
+  renderSettings(dlg, ui);
+}
+
+/* ───────── рендер ───────── */
+
+function render(keepFocus) {
+  renderTop();
+  const main = document.getElementById('main');
+  const active = keepFocus ? document.activeElement : null;
+  const view = state.session ? sessionView() : homeView();
+  main.replaceChildren(view);
+  if (active && active.id && document.getElementById(active.id)) document.getElementById(active.id).focus();
+}
+
+init();

@@ -1,0 +1,61 @@
+{
+  "features": [
+    {
+      "id": "feat-000",
+      "name": "Переїзд у монорепо: apps/self-learning (етап 0 плану платформи)",
+      "description": "Застосунок перенесено з кореня в apps/self-learning; корінь монорепо ДЦЗ відновлено; POSIX-перевірки в тестах обмежено не-Windows",
+      "dependencies": [],
+      "status": "done",
+      "evidence": "2026-12-11, Windows 11, Node 22: `bash ./init.sh` у apps/self-learning → exit 0 (typecheck ok, tests 83/pass 83/fail 0, build ok); з кореня `npm run verify:learn` → exit 0. Базовий коміт 01192e28, гілка claude/universal-self-learning-platform-7ca073"
+    },
+    {
+      "id": "feat-001",
+      "name": "Конектори (Anthropic, OpenAI-сумісні, Ollama) і маршрутизатор",
+      "description": "Потоки SSE/NDJSON, помилки й тайм-аути, фолбек до першого токена, cooldown, allowCloud",
+      "dependencies": [],
+      "status": "done",
+      "evidence": "tests/connectors.test.ts, tests/router.test.ts, tests/util.test.ts, tests/config.test.ts проходять на підроблених серверах"
+    },
+    {
+      "id": "feat-002",
+      "name": "Пошук по посібнику: BM25 + Qdrant (RRF), індексація",
+      "description": "Український стемер, гібридний пошук, граціозна деградація, манифест індексу",
+      "dependencies": [
+        "feat-001"
+      ],
+      "status": "done",
+      "evidence": "tests/rag.test.ts, tests/app.test.ts (хмарний Qdrant блокується за allowCloud=false)"
+    },
+    {
+      "id": "feat-003",
+      "name": "Ядро навчання: модель знань, планувальник, оцінювання, сесії",
+      "description": "BKT+SM-2, граф передумов, діагностика ≤5, повторення, офлайн-режим, захист від ін’єкцій",
+      "dependencies": [
+        "feat-001",
+        "feat-002"
+      ],
+      "status": "done",
+      "evidence": "tests/learn.test.ts: 20 тестів, повні сесії без моделі й з підробленою моделлю"
+    },
+    {
+      "id": "feat-004",
+      "name": "HTTP-сервер, інтерфейс, CLI",
+      "description": "SSE-стрімінг, Host/Origin/CSP, налаштування підключень, голос через Whisper; serve/chat/doctor/init/key/index",
+      "dependencies": [
+        "feat-003"
+      ],
+      "status": "done",
+      "evidence": "tests/server.test.ts, tests/cli.test.ts; Playwright-перевірка UI: повний цикл, мобільний екран, темна тема, 0 зовнішніх запитів"
+    },
+    {
+      "id": "feat-005",
+      "name": "Перевірка на живих провайдерах",
+      "description": "Запустити mentor doctor з реальними ключами/моделями (Anthropic, OpenAI-сумісні, Ollama, LM Studio), перевірити Qdrant і Whisper",
+      "dependencies": [
+        "feat-004"
+      ],
+      "status": "not-started",
+      "evidence": "Не виконано: у середовищі розробки немає ключів, Ollama, Qdrant і Whisper. Потрібен запуск власником."
+    }
+  ]
+}

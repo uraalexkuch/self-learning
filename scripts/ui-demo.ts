@@ -9,9 +9,11 @@ import { createMentorServer, listen } from '../src/server/server.js';
 import { MemoryStore } from '../src/learn/store.js';
 import { FakeConnector, type Script } from '../tests/helpers/fake-connector.js';
 import type { Connector } from '../src/connectors/types.js';
+import { diagramTemplate, modelTemplate } from '../src/content/visual-examples.js';
 
 const script: Script = (req) => {
   const text = req.messages.map((m) => m.content).join('\n');
+  if (/author_request/.test(text)) return JSON.stringify(/3D-макет для розбирання/.test(text) ? { ...modelTemplate, id: 'demo-generated-3d' } : { ...diagramTemplate, id: 'demo-generated' });
   if (/Оціни відповідь учня/.test(text)) return '{"score":0.8,"verdict":"correct","feedback":"Добре: головне названо.","missing":["TTL"],"misconception":""}';
   if (/hints/.test(text) && /rubric/.test(text)) return '{"prompt":"Сторінка каталогу відповідає 2 с під навантаженням. Опишіть, що перевірите першим і які механізми застосуєте.","rubric":["виміряти затримку по шарах","кеш для гарячих даних","реплікація для читання"],"hints":["Почніть з вимірювання, а не з рішення","Подумайте, які дані читаються частіше, ніж змінюються"]}';
   const chunks = ['**Кеш** зберігає *часто потрібні* дані ближче до споживача.\n\n', '- менше навантаження на базу\n- менша затримка\n\n', 'Головний ризик: застарілі дані. Тому потрібні `TTL` та інвалідація.'];

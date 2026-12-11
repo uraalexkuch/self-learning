@@ -1,0 +1,567 @@
+'use strict';
+/*
+ * Visuals: step-by-step SVG diagrams and WebGL 3D teardown models, no dependencies.
+ * All text goes through textContent / createTextNode. The pure part (state folding,
+ * geometry, matrices) has no DOM access and is unit-tested in Node.
+ */
+(function (root) {
+  const SVGNS = 'http://www.w3.org/2000/svg';
+
+  /* ───────── pure logic ───────── */
+
+  /** Folds diagram steps 0..i into what is on screen at step i. */
+  function diagramState(d, i) {
+    const steps = d.steps;
+    const k = Math.max(0, Math.min(i, steps.length - 1));
+    const addedAt = new Map();
+    steps.forEach((s, j) => (s.add || []).forEach((n) => { if (!addedAt.has(n)) addedAt.set(n, j); }));
+    const visible = new Set(Object.keys(d.nodes).filter((n) => !addedAt.has(n)));
+    const badge = {}; const note = {}; const metrics = {};
+    const merge = (dst, src) => { for (const [key, v] of Object.entries(src || {})) { if (v === '') delete dst[key]; else dst[key] = v; } };
+    for (let j = 0; j <= k; j++) {
+      const s = steps[j];
+      (s.add || []).forEach((n) => visible.add(n));
+      (s.del || []).forEach((n) => visible.delete(n));
+      merge(badge, s.badge); merge(note, s.note); merge(metrics, s.metrics);
+    }
+    const cur = steps[k] || { title: '' };
+    const both = (p) => visible.has(p[0]) && visible.has(p[1]);
+    return {
+      index: k, step: cur, visible, badge, note, metrics,
+      entered: new Set((cur.add || []).filter((n) => addedAt.get(n) === k)),
+      edges: d.edges.filter(both),
+      flow: (cur.flow || []).filter(both), back: (cur.back || []).filter(both),
+      warn: (cur.warn || []).filter(both), cut: (cur.cut || []).filter(both),
+      highlight: new Set(cur.highlight || []), bad: new Set(cur.bad || []), ok: new Set(cur.ok || []),
+      panel: cur.panel || null,
+    };
+  }
+
+  /** Folds model steps: explode and camera persist until changed, the rest is per step. */
+  function modelState(m, i) {
+    const k = Math.max(0, Math.min(i, m.steps.length - 1));
+    let explode = 0; let camera = m.camera || { yaw: 30, pitch: 25, zoom: 1 };
+    for (let j = 0; j <= k; j++) {
+      const s = m.steps[j];
+      if (typeof s.explode === 'number') explode = s.explode;
+      if (s.camera) camera = s.camera;
+    }
+    const s = m.steps[k] || { title: '' };
+    const ids = m.parts.map((p) => p.id);
+    const hidden = new Set(s.show && s.show.length ? ids.filter((x) => !s.show.includes(x)) : []);
+    (s.hide || []).forEach((x) => hidden.add(x));
+    return { index: k, step: s, explode, camera, hidden, highlight: new Set(s.highlight || []), ghost: new Set(s.ghost || []), spin: s.spin || [] };
+  }
+
+  /** Bounding sphere of all parts (rotation-safe). */
+  function sceneBounds(parts) {
+    const lo = [Infinity, Infinity, Infinity]; const hi = [-Infinity, -Infinity, -Infinity];
+    const rad = (p) => Math.hypot(p.size[0], p.size[1], p.size[2]) / 2;
+    for (const p of parts) for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], p.pos[a] - rad(p)); hi[a] = Math.max(hi[a], p.pos[a] + rad(p)); }
+    const center = [0, 1, 2].map((a) => (lo[a] + hi[a]) / 2);
+    let radius = 0.5;
+    for (const p of parts) radius = Math.max(radius, Math.hypot(p.pos[0] - center[0], p.pos[1] - center[1], p.pos[2] - center[2]) + rad(p));
+    return { center, radius };
+  }
+
+  /** Explode offset: authored, or away from the model centre. */
+  function explodeVector(p, b) {
+    if (p.explode) return p.explode;
+    const d = [p.pos[0] - b.center[0], p.pos[1] - b.center[1], p.pos[2] - b.center[2]];
+    const len = Math.hypot(d[0], d[1], d[2]);
+    const s = b.radius * 0.6;
+    return len < 1e-6 ? [0, s, 0] : d.map((x) => (x / len) * s);
+  }
+
+  /* column-major 4x4 matrices */
+  const M = {
+    ident: () => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+    mul(a, b) {
+      const o = new Array(16);
+      for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) {
+        let s = 0; for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k];
+        o[c * 4 + r] = s;
+      }
+      return o;
+    },
+    translate: (v) => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, v[0], v[1], v[2], 1],
+    scale: (v) => [v[0], 0, 0, 0, 0, v[1], 0, 0, 0, 0, v[2], 0, 0, 0, 0, 1],
+    rotX(a) { const c = Math.cos(a), s = Math.sin(a); return [1, 0, 0, 0, 0, c, s, 0, 0, -s, c, 0, 0, 0, 0, 1]; },
+    rotY(a) { const c = Math.cos(a), s = Math.sin(a); return [c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0, 0, 0, 1]; },
+    rotZ(a) { const c = Math.cos(a), s = Math.sin(a); return [c, s, 0, 0, -s, c, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]; },
+    perspective(fovy, aspect, near, far) {
+      const f = 1 / Math.tan(fovy / 2); const nf = 1 / (near - far);
+      return [f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) * nf, -1, 0, 0, 2 * far * near * nf, 0];
+    },
+    lookAt(eye, at, up) {
+      const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+      const norm = (v) => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
+      const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+      const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+      const z = norm(sub(eye, at)); const x = norm(cross(up, z)); const y = cross(z, x);
+      return [x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, -dot(x, eye), -dot(y, eye), -dot(z, eye), 1];
+    },
+    /** Inverse-transpose of the upper 3x3 (for normals), column-major 3x3. */
+    normal3(m) {
+      const a = m[0], b = m[1], c = m[2], d = m[4], e = m[5], f = m[6], g = m[8], h = m[9], i = m[10];
+      const A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g;
+      const det = a * A + b * B + c * C || 1e-9;
+      const inv = [A, -(b * i - c * h), b * f - c * e, B, a * i - c * g, -(a * f - c * d), C, -(a * h - b * g), a * e - b * d].map((x) => x / det);
+      return [inv[0], inv[3], inv[6], inv[1], inv[4], inv[7], inv[2], inv[5], inv[8]];
+    },
+    apply(m, v) { return [0, 1, 2, 3].map((r) => m[r] * v[0] + m[4 + r] * v[1] + m[8 + r] * v[2] + m[12 + r] * (v[3] === undefined ? 1 : v[3])); },
+  };
+  const rad = (deg) => (deg * Math.PI) / 180;
+
+  /** World matrix of a part: T(pos + explode) · R(rot) · spin(local axis) · S(size). */
+  function partMatrix(p, b, explodeT, spinAngle, spinAxis) {
+    const ev = explodeVector(p, b);
+    const pos = [0, 1, 2].map((a) => p.pos[a] + ev[a] * explodeT);
+    const r = p.rot || [0, 0, 0];
+    let m = M.translate(pos);
+    m = M.mul(m, M.rotZ(rad(r[2]))); m = M.mul(m, M.rotY(rad(r[1]))); m = M.mul(m, M.rotX(rad(r[0])));
+    if (spinAngle) m = M.mul(m, spinAxis === 'x' ? M.rotX(spinAngle) : spinAxis === 'z' ? M.rotZ(spinAngle) : M.rotY(spinAngle));
+    const sc = p.shape === 'torus' ? [p.size[0], p.size[0], p.size[2]] : p.size;
+    return M.mul(m, M.scale(sc));
+  }
+
+  /** Unit geometry inside [-0.5, 0.5]³: positions, normals, indices. Torus needs thickness ratio k. */
+  function geometry(shape, k) {
+    const P = []; const N = []; const I = [];
+    const v = (p, n) => { P.push(p[0], p[1], p[2]); N.push(n[0], n[1], n[2]); return P.length / 3 - 1; };
+    if (shape === 'box') {
+      const faces = [[[1, 0, 0], [0, 1, 0], [0, 0, 1]], [[-1, 0, 0], [0, 1, 0], [0, 0, -1]], [[0, 1, 0], [0, 0, 1], [1, 0, 0]], [[0, -1, 0], [0, 0, -1], [1, 0, 0]], [[0, 0, 1], [1, 0, 0], [0, 1, 0]], [[0, 0, -1], [-1, 0, 0], [0, 1, 0]]];
+      for (const [n, u, w] of faces) {
+        const base = P.length / 3;
+        for (const [su, sw] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) v([0, 1, 2].map((a) => n[a] * 0.5 + u[a] * su * 0.5 + w[a] * sw * 0.5), n);
+        I.push(base, base + 1, base + 2, base, base + 2, base + 3);
+      }
+    } else if (shape === 'cylinder' || shape === 'cone') {
+      const seg = 40; const cone = shape === 'cone';
+      for (let s = 0; s <= seg; s++) {
+        const a = (s / seg) * Math.PI * 2; const c = Math.cos(a), si = Math.sin(a);
+        const n = cone ? (() => { const l = Math.hypot(1, 0.5); return [c / l, 0.5 / l, si / l]; })() : [c, 0, si];
+        v([c * 0.5, -0.5, si * 0.5], n); v(cone ? [0, 0.5, 0] : [c * 0.5, 0.5, si * 0.5], n);
+      }
+      for (let s = 0; s < seg; s++) { const a = s * 2; I.push(a, a + 1, a + 3, a, a + 3, a + 2); }
+      const caps = cone ? [-1] : [-1, 1];
+      for (const sy of caps) {
+        const c0 = v([0, sy * 0.5, 0], [0, sy, 0]);
+        const ring = [];
+        for (let s = 0; s <= seg; s++) { const a = (s / seg) * Math.PI * 2; ring.push(v([Math.cos(a) * 0.5, sy * 0.5, Math.sin(a) * 0.5], [0, sy, 0])); }
+        for (let s = 0; s < seg; s++) I.push(c0, ring[s], ring[s + 1]);
+      }
+    } else if (shape === 'sphere') {
+      const lat = 18, lon = 32;
+      for (let y = 0; y <= lat; y++) for (let x = 0; x <= lon; x++) {
+        const t = (y / lat) * Math.PI, p = (x / lon) * Math.PI * 2;
+        const n = [Math.sin(t) * Math.cos(p), Math.cos(t), Math.sin(t) * Math.sin(p)];
+        v(n.map((q) => q * 0.5), n);
+      }
+      for (let y = 0; y < lat; y++) for (let x = 0; x < lon; x++) { const a = y * (lon + 1) + x, b = a + lon + 1; I.push(a, b, a + 1, b, b + 1, a + 1); }
+    } else {
+      const r = Math.max(0.02, Math.min(0.49, (k || 0.2) / 2)); const R = 0.5 - r; const seg = 48, tube = 16;
+      for (let i = 0; i <= seg; i++) for (let j = 0; j <= tube; j++) {
+        const u = (i / seg) * Math.PI * 2, w = (j / tube) * Math.PI * 2;
+        const n = [Math.cos(w) * Math.cos(u), Math.sin(w), Math.cos(w) * Math.sin(u)];
+        v([(R + r * Math.cos(w)) * Math.cos(u), r * Math.sin(w), (R + r * Math.cos(w)) * Math.sin(u)], n);
+      }
+      for (let i = 0; i < seg; i++) for (let j = 0; j < tube; j++) { const a = i * (tube + 1) + j, b = a + tube + 1; I.push(a, b, a + 1, b, b + 1, a + 1); }
+    }
+    return { positions: P, normals: N, indices: I };
+  }
+
+  /* ───────── DOM helpers ───────── */
+
+  function el(tag, props, ...kids) {
+    const e = document.createElement(tag);
+    for (const [k, v] of Object.entries(props || {})) {
+      if (v == null || v === false) continue;
+      if (k === 'class') e.className = v;
+      else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+      else e.setAttribute(k, v === true ? '' : v);
+    }
+    for (const kid of kids.flat(Infinity)) { if (kid == null || kid === false) continue; e.append(kid.nodeType ? kid : document.createTextNode(String(kid))); }
+    return e;
+  }
+  function svg(tag, attrs, ...kids) {
+    const e = document.createElementNS(SVGNS, tag);
+    for (const [k, v] of Object.entries(attrs || {})) if (v != null && v !== false) e.setAttribute(k, String(v));
+    for (const kid of kids.flat(Infinity)) { if (kid == null || kid === false) continue; e.append(kid.nodeType ? kid : document.createTextNode(String(kid))); }
+    return e;
+  }
+  const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let uid = 0;
+
+  /** Step controls shared by both viewers. */
+  function player(o) {
+    const n = o.steps.length;
+    let range = [Math.max(0, o.from || 0), Math.min(n, o.to || n)];
+    if (range[1] <= range[0]) range = [0, n];
+    let i = Math.min(Math.max(o.start == null ? range[0] : o.start, range[0]), range[1] - 1);
+    let timer = null;
+    const caption = el('div', { class: 'vz-cap', 'aria-live': 'polite' });
+    const prev = el('button', { type: 'button', onclick: () => go(i - 1) }, '← Назад');
+    const next = el('button', { type: 'button', class: 'primary', onclick: () => go(i + 1) }, 'Далі →');
+    const play = el('button', { type: 'button', onclick: () => toggle() }, 'Відтворити');
+    const all = el('button', { type: 'button', class: 'link', onclick: () => { range = [0, n]; all.hidden = true; update(); } }, 'Усі кроки схеми');
+    all.hidden = range[0] === 0 && range[1] === n;
+    const counter = el('span', { class: 'vz-count' });
+    const bar = el('div', { class: 'vz-controls' }, prev, next, play, counter, all);
+    function stop() { if (timer) { clearInterval(timer); timer = null; play.textContent = 'Відтворити'; } }
+    function toggle() {
+      if (timer) { stop(); return; }
+      if (i >= range[1] - 1) go(range[0]);
+      play.textContent = 'Пауза';
+      timer = setInterval(() => { if (!bar.isConnected || i >= range[1] - 1) { stop(); return; } go(i + 1); }, o.interval || 2600);
+    }
+    function go(k) { const j = Math.min(Math.max(k, range[0]), range[1] - 1); if (j === i && caption.firstChild) return; i = j; update(); o.onChange(i); }
+    function update() {
+      prev.disabled = i <= range[0]; next.disabled = i >= range[1] - 1;
+      counter.textContent = `Крок ${i + 1} з ${n}`;
+      const s = o.steps[i] || {};
+      caption.replaceChildren(...[el('b', null, s.title || ''), o.showText !== false && s.text ? el('p', null, s.text) : null].filter(Boolean));
+    }
+    update();
+    return { bar, caption, go, stop, get index() { return i; }, key(e) { if (e.key === 'ArrowRight') { go(i + 1); e.preventDefault(); } else if (e.key === 'ArrowLeft') { go(i - 1); e.preventDefault(); } } };
+  }
+
+  /* ───────── SVG diagram ───────── */
+
+  const COL = 140, ROW = 100, NW = 120, NH = 56, PAD = 24;
+  const ALIAS = { server: 'gear', svc: 'gear', worker: 'gear', cpu: 'gear', gw: 'flow', lb: 'flow', net: 'globe', region: 'globe', cdn: 'globe', dns: 'book', cache: 'bolt', topic: 'queue', log: 'doc', bell: 'flag', shield: 'lock', key: 'lock', box: 'node', ai: 'star', search: 'question', user: 'person', users: 'people', client: 'device', browser: 'device', phone: 'device', db: 'store', disk: 'store', vec: 'store' };
+  const GLYPH = {
+    person: 'M8 2a3 3 0 1 1 0 6a3 3 0 1 1 0-6zM2 15c0-3.3 2.7-5 6-5s6 1.7 6 5',
+    people: 'M5.5 3a2.5 2.5 0 1 1 0 5a2.5 2.5 0 1 1 0-5zM11 4a2 2 0 1 1 0 4a2 2 0 1 1 0-4zM1 14c0-2.8 2-4.5 4.5-4.5S10 11.2 10 14M10 10c2.6-.4 5 1 5 4',
+    device: 'M4 1h8v14H4zM7 12h2',
+    doc: 'M3 1h7l3 3v11H3zM10 1v3h3M5 8h6M5 11h6',
+    book: 'M2 3h5c1 0 1 1 1 1v10s0-1-1-1H2zM14 3H9c-1 0-1 1-1 1v10s0-1 1-1h5z',
+    store: 'M2 4c0-1.7 12-1.7 12 0v8c0 1.7-12 1.7-12 0zM2 4c0 1.7 12 1.7 12 0',
+    cloud: 'M4 13h8a3 3 0 0 0 0-6a4 4 0 0 0-7.6-1A3.5 3.5 0 0 0 4 13z',
+    gear: 'M8 5a3 3 0 1 1 0 6a3 3 0 1 1 0-6zM8 1v2M8 13v2M1 8h2M13 8h2M3 3l1.5 1.5M11.5 11.5L13 13M13 3l-1.5 1.5M4.5 11.5L3 13',
+    bolt: 'M9 1L3 9h4l-1 6 6-8H8z',
+    lock: 'M4 7h8v8H4zM5.5 7V5a2.5 2.5 0 0 1 5 0v2',
+    chart: 'M2 14h12M4 12V8M8 12V4M12 12V6',
+    flag: 'M3 15V2M3 2h9l-2 3 2 3H3',
+    leaf: 'M3 13C3 6 8 3 14 2c-1 6-4 11-11 11zM3 13l6-6',
+    heart: 'M8 14S2 10 2 5.5A3 3 0 0 1 8 4a3 3 0 0 1 6 1.5C14 10 8 14 8 14z',
+    globe: 'M8 1a7 7 0 1 1 0 14A7 7 0 1 1 8 1zM1 8h14M8 1c2.5 2.5 2.5 11.5 0 14M8 1c-2.5 2.5-2.5 11.5 0 14',
+    flow: 'M1 5h11M9 2l3 3-3 3M15 11H4M7 8l-3 3 3 3',
+    queue: 'M2 4h12v8H2zM5 4v8M8 4v8M11 4v8',
+    question: 'M5 5a3 3 0 1 1 4 2.8c-.7.3-1 .8-1 1.5V10M8 13v.5',
+    star: 'M8 1l2 4.5 5 .5-3.8 3.3 1.1 4.9L8 11.8 3.7 14.2l1.1-4.9L1 6l5-.5z',
+    node: 'M8 4a4 4 0 1 1 0 8a4 4 0 1 1 0-8z',
+  };
+  const glyphOf = (icon) => GLYPH[icon] ? icon : GLYPH[ALIAS[icon]] ? ALIAS[icon] : 'node';
+
+  function mountDiagram(d, o = {}) {
+    const id = ++uid;
+    const xs = Object.values(d.nodes).map((n) => n.x); const ys = Object.values(d.nodes).map((n) => n.y);
+    const W = (Math.max(...xs) + 1) * COL + PAD * 2; const H = (Math.max(...ys) + 1) * ROW + PAD * 2;
+    const center = (n) => [PAD + n.x * COL + COL / 2, PAD + n.y * ROW + ROW / 2];
+    const figure = el('figure', { class: 'vz vz-diagram', tabindex: '0', 'aria-roledescription': 'покрокова схема' });
+    const title = el('figcaption', { class: 'vz-title' }, d.title);
+    const stage = el('div', { class: 'vz-svgwrap' });
+    const metricsRow = el('div', { class: 'vz-metrics' });
+    const panel = el('div', { class: 'vz-panel' });
+    const desc = el('p', { class: 'sr' });
+    let prevVisible = null;
+    const p = player({ steps: d.steps, from: o.from, to: o.to, start: o.start, showText: o.showText, onChange: draw });
+    figure.addEventListener('keydown', (e) => { if (e.target === figure) p.key(e); });
+    figure.append(title, stage, metricsRow, panel, p.caption, p.bar, desc);
+    draw(p.index);
+    return figure;
+
+    function clip(a, b) {
+      const [x1, y1] = center(a), [x2, y2] = center(b);
+      const dx = x2 - x1, dy = y2 - y1;
+      const t = (hx, hy) => Math.min(dx ? hx / Math.abs(dx) : Infinity, dy ? hy / Math.abs(dy) : Infinity);
+      const ta = t(NW / 2 + 6, NH / 2 + 6), tb = t(NW / 2 + 10, NH / 2 + 10);
+      return [x1 + dx * ta, y1 + dy * ta, x2 - dx * tb, y2 - dy * tb];
+    }
+    function line(pair, cls, offset, marker) {
+      const a = d.nodes[pair[0]], b = d.nodes[pair[1]];
+      let [x1, y1, x2, y2] = clip(a, b);
+      if (offset) { const L = Math.hypot(x2 - x1, y2 - y1) || 1; const nx = -(y2 - y1) / L * offset, ny = (x2 - x1) / L * offset; x1 += nx; x2 += nx; y1 += ny; y2 += ny; }
+      return { x1, y1, x2, y2, el: svg('line', { class: cls, x1, y1, x2, y2, 'marker-end': marker ? `url(#vz${id}-${marker})` : null }) };
+    }
+    function draw(i) {
+      const st = diagramState(d, i);
+      const reduce = reducedMotion();
+      const g = svg('svg', { viewBox: `0 0 ${W} ${H}`, class: 'vz-svg', role: 'img', 'aria-label': `${d.title}. Крок ${i + 1}: ${st.step.title}` });
+      g.style.minWidth = `${Math.round(W * 0.72)}px`; // CSSOM, not a style attribute: CSP has no 'unsafe-inline'
+      g.append(svg('defs', null, ['flow', 'back', 'warn'].map((k) => svg('marker', { id: `vz${id}-${k}`, viewBox: '0 0 10 10', refX: 8, refY: 5, markerWidth: 7, markerHeight: 7, orient: 'auto-start-reverse', class: `vz-mk-${k}` }, svg('path', { d: 'M0 0L10 5L0 10z' })))));
+      const key = (p) => p.join('>');
+      const active = new Set([...st.flow, ...st.back, ...st.warn, ...st.cut].map(key));
+      for (const e of st.edges) if (!active.has(key(e)) && !active.has(key([e[1], e[0]]))) g.append(line(e, 'vz-edge').el);
+      const has = (list, p) => list.some((q) => key(q) === key([p[1], p[0]]));
+      for (const e of st.warn) g.append(line(e, 'vz-warn', 0, 'warn').el);
+      for (const e of st.cut) { const l = line(e, 'vz-cut'); g.append(l.el, svg('text', { class: 'vz-cutmark', x: (l.x1 + l.x2) / 2, y: (l.y1 + l.y2) / 2 + 6, 'text-anchor': 'middle' }, '✕')); }
+      const moving = (pairs, cls, marker, other) => {
+        for (const e of pairs) {
+          const l = line(e, cls, has(other, e) ? (cls === 'vz-flow' ? -7 : 7) : 0, marker);
+          g.append(l.el);
+          if (!reduce) {
+            const dot = svg('circle', { r: 5, class: `vz-dot ${cls}-dot` });
+            dot.append(svg('animateMotion', { dur: '1.4s', repeatCount: 'indefinite', path: `M${l.x1} ${l.y1}L${l.x2} ${l.y2}` }));
+            g.append(dot);
+          }
+        }
+      };
+      moving(st.flow, 'vz-flow', 'flow', st.back);
+      moving(st.back, 'vz-back', 'back', st.flow);
+      for (const [nid, n] of Object.entries(d.nodes)) {
+        if (!st.visible.has(nid)) continue;
+        const [cx, cy] = center(n);
+        const cls = ['vz-node', st.highlight.has(nid) && 'hl', st.bad.has(nid) && 'bad', st.ok.has(nid) && 'ok', (st.entered.has(nid) || (prevVisible && !prevVisible.has(nid))) && 'enter'].filter(Boolean).join(' ');
+        const node = svg('g', { class: cls, transform: `translate(${cx - NW / 2} ${cy - NH / 2})` });
+        node.append(svg('rect', { class: 'vz-box', width: NW, height: NH, rx: glyphOf(n.icon) === 'person' || glyphOf(n.icon) === 'people' ? NH / 2 : 12 }));
+        node.append(svg('path', { class: 'vz-glyph', d: GLYPH[glyphOf(n.icon)], transform: 'translate(12 10)' }));
+        const lines = n.label.split('\n').slice(0, 3);
+        const t = svg('text', { class: 'vz-label', x: NW / 2 + 8, y: NH / 2 - (lines.length - 1) * 8.5 + 5, 'text-anchor': 'middle' });
+        lines.forEach((ln, j) => t.append(svg('tspan', { x: NW / 2 + 8, dy: j ? 17 : 0 }, ln.length > 14 ? ln.slice(0, 13) + '…' : ln)));
+        node.append(t);
+        if (st.badge[nid]) {
+          const txt = st.badge[nid]; const bw = Math.min(NW, txt.length * 7 + 16);
+          node.append(svg('g', { class: 'vz-badge', transform: `translate(${NW - bw + 8} -12)` }, svg('rect', { width: bw, height: 22, rx: 11 }), svg('text', { x: bw / 2, y: 15, 'text-anchor': 'middle' }, txt)));
+        }
+        if (st.note[nid]) node.append(svg('text', { class: 'vz-note', x: NW / 2, y: NH + 18, 'text-anchor': 'middle' }, st.note[nid]));
+        g.append(node);
+      }
+      stage.replaceChildren(g);
+      prevVisible = st.visible;
+      const labels = d.metrics || {};
+      const ms = Object.entries(st.metrics).filter(([k]) => labels[k] !== undefined);
+      metricsRow.replaceChildren(...ms.map(([k, v]) => el('span', { class: 'vz-metric' }, el('span', null, labels[k]), el('b', null, v))));
+      metricsRow.hidden = !ms.length;
+      panel.hidden = !st.panel;
+      if (st.panel) panel.replaceChildren(el('b', null, st.panel.title), el('ul', null, st.panel.lines.map((x) => el('li', null, x))));
+      const name = (nid) => d.nodes[nid].label.replace(/\n/g, ' ');
+      desc.textContent = `На схемі: ${[...st.visible].map(name).join(', ')}.` + (st.flow.length ? ` Рух: ${st.flow.map((f) => `${name(f[0])} → ${name(f[1])}`).join('; ')}.` : '') + (st.back.length ? ` Відповідь: ${st.back.map((f) => `${name(f[0])} → ${name(f[1])}`).join('; ')}.` : '');
+      if (o.onStep) o.onStep(i);
+    }
+  }
+
+  /* ───────── WebGL 3D model ───────── */
+
+  const VS = `attribute vec3 aPos; attribute vec3 aNor; uniform mat4 uMVP; uniform mat4 uModel; uniform mat3 uNormal; varying vec3 vN; varying vec3 vW;
+void main(){ vN = normalize(uNormal * aNor); vW = (uModel * vec4(aPos, 1.0)).xyz; gl_Position = uMVP * vec4(aPos, 1.0); }`;
+  const FS = `precision mediump float; uniform vec3 uColor; uniform float uAlpha; uniform float uGlow; uniform vec3 uEye; varying vec3 vN; varying vec3 vW;
+void main(){ vec3 n = normalize(vN); vec3 l = normalize(vec3(0.45, 0.85, 0.35)); vec3 v = normalize(uEye - vW);
+ float diff = max(dot(n, l), 0.0); float back = max(dot(n, -l), 0.0) * 0.25; float spec = pow(max(dot(reflect(-l, n), v), 0.0), 24.0) * 0.25;
+ float rim = pow(1.0 - max(dot(n, v), 0.0), 2.0);
+ vec3 c = uColor * (0.32 + 0.68 * diff + back) + spec + vec3(0.18, 0.83, 0.75) * rim * uGlow + uColor * 0.25 * uGlow;
+ gl_FragColor = vec4(c, uAlpha); }`;
+  const PICK_FS = `precision mediump float; uniform vec3 uColor; void main(){ gl_FragColor = vec4(uColor, 1.0); }`;
+
+  function hexRgb(h) { const n = parseInt(h.slice(1), 16); return [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255]; }
+  const ease = (u) => 1 - Math.pow(1 - Math.min(1, Math.max(0, u)), 4);
+
+  function mountModel(m, o = {}) {
+    const figure = el('figure', { class: 'vz vz-3d', tabindex: '0', 'aria-roledescription': '3D-макет' });
+    const title = el('figcaption', { class: 'vz-title' }, m.title);
+    const canvas = el('canvas', { class: 'vz-canvas', role: 'img', 'aria-label': `${m.title}: 3D-макет. Перетягніть, щоб обертати; колесо або кнопки — масштаб.` });
+    const tag = el('div', { class: 'vz-tag' }); tag.hidden = true;
+    const stage = el('div', { class: 'vz-stage' }, canvas, tag);
+    const info = el('div', { class: 'vz-info', 'aria-live': 'polite' });
+    const list = el('div', { class: 'vz-parts', role: 'group', 'aria-label': 'Деталі' });
+    const slider = el('input', { type: 'range', min: '0', max: '100', value: '0', 'aria-label': 'Розбирання' });
+    const zoomIn = el('button', { type: 'button', 'aria-label': 'Наблизити', onclick: () => { cur.zoom = Math.min(5, cur.zoom * 1.2); camTween = null; kick(); } }, '+');
+    const zoomOut = el('button', { type: 'button', 'aria-label': 'Віддалити', onclick: () => { cur.zoom = Math.max(0.2, cur.zoom / 1.2); camTween = null; kick(); } }, '−');
+    const reset = el('button', { type: 'button', onclick: () => tweenCamera(modelState(m, p.index).camera) }, 'Скинути вигляд');
+    const tools = el('div', { class: 'vz-tools' }, el('label', { class: 'vz-slider' }, el('span', null, 'Розбирання'), slider), zoomOut, zoomIn, reset);
+    const p = player({ steps: m.steps, from: o.from, to: o.to, start: o.start, showText: false, onChange: (i) => applyStep(i) });
+    figure.addEventListener('keydown', (e) => {
+      if (e.target !== figure && e.target !== canvas) return;
+      if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') p.key(e);
+      else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { cur.pitch = Math.max(-85, Math.min(85, cur.pitch + (e.key === 'ArrowUp' ? 5 : -5))); camTween = null; kick(); e.preventDefault(); }
+    });
+    canvas.setAttribute('tabindex', '0');
+    figure.append(title, el('div', { class: 'vz-3dgrid' }, stage, list), tools, p.caption, info, p.bar);
+
+    const bounds = sceneBounds(m.parts);
+    // camera distance covers the fully exploded model too
+    const viewRadius = m.parts.reduce((r, x) => { const ev = explodeVector(x, bounds); return Math.max(r, Math.hypot(...[0, 1, 2].map((a) => x.pos[a] + ev[a] - bounds.center[a])) + Math.hypot(...x.size) / 2); }, bounds.radius);
+    const cur = { yaw: 30, pitch: 25, zoom: 1, explode: 0 };
+    let camTween = null, expTween = null, stepStart = 0, state = modelState(m, p.index), selected = null, raf = 0;
+    const partButtons = new Map();
+    for (const part of m.parts) {
+      const b = el('button', { type: 'button', class: 'vz-part', 'aria-pressed': 'false', onclick: () => select(selected === part.id ? null : part.id) }, el('i', { class: 'vz-swatch', 'aria-hidden': 'true' }), part.label);
+      b.querySelector('i').style.background = part.color;
+      partButtons.set(part.id, b); list.append(b);
+    }
+
+    const gl = (() => { try { return canvas.getContext('webgl', { antialias: true, alpha: true }); } catch { return null; } })();
+    let prog = null, pickProg = null, fbo = null, fboSize = [0, 0];
+    const buffers = new Map();
+    if (!gl) {
+      stage.replaceChildren(el('div', { class: 'vz-nogl' }, '3D-перегляд недоступний у цьому браузері (немає WebGL). Кроки й деталі доступні нижче.'));
+    } else {
+      prog = program(FS); pickProg = program(PICK_FS);
+      gl.enable(gl.DEPTH_TEST);
+      canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); stage.replaceChildren(el('div', { class: 'vz-nogl' }, '3D-контекст втрачено. Оновіть сторінку.')); });
+      let drag = null;
+      canvas.addEventListener('pointerdown', (e) => { drag = { x: e.clientX, y: e.clientY, yaw: cur.yaw, pitch: cur.pitch, moved: 0 }; canvas.setPointerCapture(e.pointerId); });
+      canvas.addEventListener('pointermove', (e) => {
+        if (!drag) return;
+        const dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.moved = Math.max(drag.moved, Math.hypot(dx, dy));
+        cur.yaw = drag.yaw - dx * 0.45; cur.pitch = Math.max(-85, Math.min(85, drag.pitch + dy * 0.45)); camTween = null; kick();
+      });
+      canvas.addEventListener('pointerup', (e) => { if (drag && drag.moved < 4) pickAt(e); drag = null; });
+      canvas.addEventListener('wheel', (e) => { e.preventDefault(); cur.zoom = Math.max(0.2, Math.min(5, cur.zoom * (e.deltaY < 0 ? 1.1 : 1 / 1.1))); camTween = null; kick(); }, { passive: false });
+      if (typeof ResizeObserver === 'function') new ResizeObserver(() => kick()).observe(canvas);
+    }
+    slider.addEventListener('input', () => { cur.explode = Number(slider.value) / 100; expTween = null; kick(); });
+
+    const st0 = modelState(m, p.index);
+    Object.assign(cur, { yaw: st0.camera.yaw, pitch: st0.camera.pitch, zoom: st0.camera.zoom, explode: st0.explode });
+    applyStep(p.index, true);
+    return figure;
+
+    function program(fs) {
+      const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) || 'shader'); return s; };
+      const pr = gl.createProgram(); gl.attachShader(pr, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(pr);
+      const u = (n) => gl.getUniformLocation(pr, n);
+      return { pr, aPos: gl.getAttribLocation(pr, 'aPos'), aNor: gl.getAttribLocation(pr, 'aNor'), uMVP: u('uMVP'), uModel: u('uModel'), uNormal: u('uNormal'), uColor: u('uColor'), uAlpha: u('uAlpha'), uGlow: u('uGlow'), uEye: u('uEye') };
+    }
+    function mesh(part) {
+      const k = part.shape === 'torus' ? Math.round((part.size[1] / part.size[0]) * 100) / 100 : 0;
+      const key = part.shape + k;
+      if (!buffers.has(key)) {
+        const g = geometry(part.shape, k);
+        const mk = (data, target, Type) => { const b = gl.createBuffer(); gl.bindBuffer(target, b); gl.bufferData(target, new Type(data), gl.STATIC_DRAW); return b; };
+        buffers.set(key, { pos: mk(g.positions, gl.ARRAY_BUFFER, Float32Array), nor: mk(g.normals, gl.ARRAY_BUFFER, Float32Array), idx: mk(g.indices, gl.ELEMENT_ARRAY_BUFFER, Uint16Array), count: g.indices.length });
+      }
+      return buffers.get(key);
+    }
+    function applyStep(i, first) {
+      state = modelState(m, i); stepStart = performance.now();
+      if (!first) { tweenCamera(state.camera); expTween = { from: cur.explode, to: state.explode, t0: performance.now() }; }
+      slider.value = String(Math.round(state.explode * 100));
+      for (const [pid, b] of partButtons) { b.disabled = state.hidden.has(pid); b.classList.toggle('hl', state.highlight.has(pid)); }
+      if (selected && state.hidden.has(selected)) selected = null;
+      showInfo(); kick();
+    }
+    function tweenCamera(c) { camTween = { from: { yaw: cur.yaw, pitch: cur.pitch, zoom: cur.zoom }, to: c, t0: performance.now() }; kick(); }
+    function select(pid) {
+      selected = pid;
+      for (const [id, b] of partButtons) b.setAttribute('aria-pressed', String(id === pid));
+      showInfo(); kick();
+    }
+    function showInfo() {
+      const part = selected && m.parts.find((x) => x.id === selected);
+      const s = state.step;
+      info.replaceChildren(...[part ? el('div', { class: 'vz-partinfo' }, el('b', null, part.label), part.info ? el('p', null, part.info) : null) : null, s.text ? el('p', null, s.text) : null].filter(Boolean));
+    }
+    function camera() {
+      const d = (bounds.radius + (viewRadius - bounds.radius) * cur.explode) * 2.4 / cur.zoom; const y = rad(cur.yaw), pt = rad(cur.pitch);
+      return [bounds.center[0] + d * Math.cos(pt) * Math.sin(y), bounds.center[1] + d * Math.sin(pt), bounds.center[2] + d * Math.cos(pt) * Math.cos(y)];
+    }
+    function matrices() {
+      const dpr = Math.min(2, root.devicePixelRatio || 1);
+      const w = Math.max(1, Math.round(canvas.clientWidth * dpr)), h = Math.max(1, Math.round(canvas.clientHeight * dpr));
+      if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+      const eye = camera();
+      const vp = M.mul(M.perspective(rad(40), w / h, bounds.radius * 0.05, bounds.radius * 30), M.lookAt(eye, bounds.center, [0, 1, 0]));
+      return { w, h, eye, vp };
+    }
+    function spinOf(part, now) {
+      const s = state.spin.find((x) => x.part === part.id);
+      if (!s || reducedMotion()) return [0, 'y'];
+      return [((now - stepStart) / 60000) * s.rpm * Math.PI * 2, s.axis];
+    }
+    function drawPart(pr, part, vp, now, color, alpha, glow, eye) {
+      const [ang, axis] = spinOf(part, now);
+      const model = partMatrix(part, bounds, cur.explode, ang, axis);
+      const b = mesh(part);
+      gl.uniformMatrix4fv(pr.uMVP, false, M.mul(vp, model));
+      if (pr.uModel) gl.uniformMatrix4fv(pr.uModel, false, model);
+      if (pr.uNormal) gl.uniformMatrix3fv(pr.uNormal, false, M.normal3(model));
+      gl.uniform3fv(pr.uColor, color);
+      if (pr.uAlpha) gl.uniform1f(pr.uAlpha, alpha);
+      if (pr.uGlow) gl.uniform1f(pr.uGlow, glow);
+      if (pr.uEye) gl.uniform3fv(pr.uEye, eye);
+      gl.bindBuffer(gl.ARRAY_BUFFER, b.pos); gl.enableVertexAttribArray(pr.aPos); gl.vertexAttribPointer(pr.aPos, 3, gl.FLOAT, false, 0, 0);
+      if (pr.aNor >= 0) { gl.bindBuffer(gl.ARRAY_BUFFER, b.nor); gl.enableVertexAttribArray(pr.aNor); gl.vertexAttribPointer(pr.aNor, 3, gl.FLOAT, false, 0, 0); }
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, b.idx);
+      gl.drawElements(gl.TRIANGLES, b.count, gl.UNSIGNED_SHORT, 0);
+    }
+    function tick(now) {
+      let busy = false;
+      if (camTween) {
+        const u = reducedMotion() ? 1 : (now - camTween.t0) / 600; const k = ease(u);
+        for (const key of ['yaw', 'pitch', 'zoom']) cur[key] = camTween.from[key] + (camTween.to[key] - camTween.from[key]) * k;
+        if (u >= 1) camTween = null; else busy = true;
+      }
+      if (expTween) {
+        const u = reducedMotion() ? 1 : (now - expTween.t0) / 700;
+        cur.explode = expTween.from + (expTween.to - expTween.from) * ease(u);
+        if (u >= 1) expTween = null; else busy = true;
+      }
+      return busy;
+    }
+    function draw(now) {
+      if (!gl) return;
+      const { w, h, eye, vp } = matrices();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, w, h); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.useProgram(prog.pr);
+      const pulse = reducedMotion() ? 0.8 : 0.55 + 0.45 * Math.sin(now / 260);
+      const visible = m.parts.filter((x) => !state.hidden.has(x.id));
+      const glowOf = (x) => (x.id === selected ? 1 : state.highlight.has(x.id) ? pulse : 0);
+      gl.disable(gl.BLEND); gl.depthMask(true);
+      for (const x of visible) if (!state.ghost.has(x.id)) drawPart(prog, x, vp, now, hexRgb(x.color), 1, glowOf(x), eye);
+      gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
+      for (const x of visible) if (state.ghost.has(x.id)) drawPart(prog, x, vp, now, hexRgb(x.color), 0.22, glowOf(x), eye);
+      gl.depthMask(true); gl.disable(gl.BLEND);
+      placeTag(vp, w, h);
+    }
+    function placeTag(vp, w, h) {
+      const part = selected && m.parts.find((x) => x.id === selected);
+      if (!part) { tag.hidden = true; return; }
+      const ev = explodeVector(part, bounds);
+      const c = M.apply(vp, [0, 1, 2].map((a) => part.pos[a] + ev[a] * cur.explode));
+      if (c[3] <= 0) { tag.hidden = true; return; }
+      const dpr = w / Math.max(1, canvas.clientWidth);
+      tag.hidden = false; tag.textContent = part.label;
+      tag.style.transform = `translate(${((c[0] / c[3]) * 0.5 + 0.5) * (w / dpr)}px, ${(1 - ((c[1] / c[3]) * 0.5 + 0.5)) * (h / dpr)}px)`;
+    }
+    function pickAt(e) {
+      if (!gl) return;
+      const { w, h, eye, vp } = matrices();
+      if (!fbo || fboSize[0] !== w || fboSize[1] !== h) {
+        fbo = gl.createFramebuffer(); const tex = gl.createTexture(); const depth = gl.createRenderbuffer();
+        gl.bindTexture(gl.TEXTURE_2D, tex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.bindRenderbuffer(gl.RENDERBUFFER, depth); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, w, h);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+        fboSize = [w, h];
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.viewport(0, 0, w, h); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.useProgram(pickProg.pr); gl.disable(gl.BLEND);
+      const now = performance.now();
+      m.parts.forEach((x, idx) => { if (!state.hidden.has(x.id)) drawPart(pickProg, x, vp, now, [(idx + 1) / 255, 0, 0], 1, 0, eye); });
+      const r = canvas.getBoundingClientRect(); const px = new Uint8Array(4);
+      gl.readPixels(Math.round((e.clientX - r.left) * (w / r.width)), Math.round(h - (e.clientY - r.top) * (h / r.height)), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      const part = px[0] ? m.parts[px[0] - 1] : null;
+      select(part ? part.id : null);
+    }
+    function kick() { if (gl && !raf) raf = requestAnimationFrame(frame); }
+    function frame(now) {
+      raf = 0;
+      if (!canvas.isConnected) return;
+      const busy = tick(now);
+      draw(now);
+      const live = !reducedMotion() && (state.spin.length || state.highlight.size);
+      if (busy || live) kick();
+    }
+  }
+
+  function mount(v, o) { return v.kind === 'model3d' ? mountModel(v, o) : mountDiagram(v, o); }
+
+  root.Visuals = { diagramState, modelState, sceneBounds, explodeVector, partMatrix, geometry, M, mount, mountDiagram, mountModel };
+})(typeof window !== 'undefined' ? window : globalThis);

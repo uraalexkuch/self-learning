@@ -7,6 +7,9 @@ import type { App } from '../app.js';
 import type { Goal } from '../learn/planner.js';
 import type { Input, StartGoal } from '../learn/tutor.js';
 import { MentorError, errMessage } from '../util/errors.js';
+import { validateVisual } from '../content/visual.js';
+import { diagramTemplate, modelTemplate } from '../content/visual-examples.js';
+import { generateVisual } from '../learn/visual-gen.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const uiDir = join(here, '..', '..', 'ui');
@@ -20,6 +23,7 @@ export interface ServeOptions { host?: string; port?: number; /** додатко
 const STATIC: Record<string, { file: string; type: string }> = {
   '/': { file: 'index.html', type: 'text/html; charset=utf-8' },
   '/app.js': { file: 'app.js', type: 'text/javascript; charset=utf-8' },
+  '/visual.js': { file: 'visual.js', type: 'text/javascript; charset=utf-8' },
   '/app.css': { file: 'app.css', type: 'text/css; charset=utf-8' },
   '/favicon.svg': { file: 'favicon.svg', type: 'image/svg+xml' },
 };
@@ -185,6 +189,8 @@ export function createMentorServer(app: App, o: ServeOptions = {}): Server {
       if (path === '/api/guide') return sendJson(res, 200, app.guideIndex());
       if (path === '/api/progress') return sendJson(res, 200, app.tutor.progress());
       if (path === '/api/sessions') return sendJson(res, 200, { sessions: app.store.listSessions().sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 30) });
+      if (path === '/api/visuals/templates') return sendJson(res, 200, { diagram: diagramTemplate, model3d: modelTemplate });
+      if ((m = path.match(/^\/api\/visuals\/([a-z0-9-]{1,60})$/))) return sendJson(res, 200, { lessonId: m[1], visuals: app.visuals.list(m[1]!) });
       if ((m = path.match(/^\/api\/session\/([^/]+)$/))) {
         const r = app.tutor.current(sessionId(m));
         if (!r) throw new HttpError(404, 'not_found', 'Сесію не знайдено');
@@ -226,6 +232,27 @@ export function createMentorServer(app: App, o: ServeOptions = {}): Server {
         return;
       }
       return sendJson(res, 200, await app.tutor.ask(q, lessonId ? { lessonId } : {}));
+    }
+    if (path === '/api/visuals/validate') {
+      const j = await jsonBody(req);
+      const r = validateVisual(j['visual']);
+      return sendJson(res, 200, { ok: !!r.value, errors: r.errors, ...(r.value ? { visual: r.value } : {}) });
+    }
+    if (path === '/api/visuals/generate') {
+      const j = await jsonBody(req);
+      const kind = j['kind'];
+      if (kind !== 'diagram' && kind !== 'model3d') throw new HttpError(400, 'bad_request', 'kind: diagram або model3d');
+      const prompt = typeof j['prompt'] === 'string' ? j['prompt'].trim() : '';
+      if (!prompt) throw new HttpError(400, 'bad_request', 'prompt: опишіть, що показати');
+      const lessonId = typeof j['lessonId'] === 'string' ? j['lessonId'] : undefined;
+      const lesson = lessonId ? app.guide.byId.get(lessonId) : undefined;
+      if (lessonId && !lesson) throw new HttpError(404, 'not_found', `Невідомий урок: ${lessonId}`);
+      return sendJson(res, 200, await generateVisual(app.llm, { kind, prompt, ...(lesson ? { lesson } : {}) }));
+    }
+    if ((m = path.match(/^\/api\/visuals\/([a-z0-9-]{1,60})$/))) {
+      const j = await jsonBody(req);
+      app.visuals.saveUser(m[1]!, j['visuals']);
+      return sendJson(res, 200, { lessonId: m[1], visuals: app.visuals.list(m[1]!) });
     }
     if (path === '/api/routing') {
       const j = await jsonBody(req);

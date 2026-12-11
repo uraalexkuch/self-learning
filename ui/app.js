@@ -1,7 +1,7 @@
 'use strict';
 /* Наставник: клієнт без залежностей. Увесь текст моделі виводиться через textContent (без innerHTML). */
 
-const state = { status: null, guide: null, progress: null, sessions: [], session: null, feedback: null, notice: null, error: null, busy: false, live: null, tab: 'path', skipProbe: false, askOpen: false, ask: { busy: false, answer: null, sources: [], live: null, error: null, q: '' }, drafts: {} };
+const state = { status: null, guide: null, progress: null, sessions: [], session: null, feedback: null, notice: null, error: null, busy: false, live: null, tab: 'path', skipProbe: false, askOpen: false, ask: { busy: false, answer: null, sources: [], live: null, error: null, q: '' }, drafts: {}, page: null, visualCache: {}, vz: { lessonId: '', list: [], json: '', errors: [], busy: false, genPrompt: '', genKind: 'diagram', genError: '', message: '' } };
 
 /* ───────── утиліти ───────── */
 
@@ -94,6 +94,7 @@ async function refreshSessions() { try { state.sessions = (await api('GET', '/ap
 async function init() {
   try {
     [state.status, state.guide, state.progress] = await Promise.all([api('GET', '/api/status'), api('GET', '/api/guide'), api('GET', '/api/progress')]);
+    if (state.status && state.status.course) document.title = `Наставник · ${state.status.course.title}`;
     await refreshSessions();
     const saved = sessionStorageGet('mentor.session');
     if (saved) { try { applyResult(await api('GET', '/api/session/' + saved), true); } catch { sessionStorageSet('mentor.session', ''); } }
@@ -137,7 +138,7 @@ async function step(input) {
   } finally { state.busy = false; state.live = null; render(); focusMain(); await refreshProgress(); }
 }
 
-function leave() { state.session = null; state.feedback = null; state.notice = null; sessionStorageSet('mentor.session', ''); refreshSessions().then(render); render(); }
+function leave() { state.page = null; state.session = null; state.feedback = null; state.notice = null; sessionStorageSet('mentor.session', ''); refreshSessions().then(render); render(); }
 
 function focusMain() { const m = document.getElementById('main'); if (m) { const f = m.querySelector('[data-autofocus]'); (f || m).focus({ preventScroll: false }); } }
 
@@ -145,14 +146,15 @@ function focusMain() { const m = document.getElementById('main'); if (m) { const
 
 function renderTop() {
   const s = state.status;
-  const top = document.getElementById('top'); top.replaceChildren(
+  const top = document.getElementById('top'); top.replaceChildren(...[
     h('button', { class: 'brand', onclick: () => leave(), 'aria-label': 'На головну' }, h('img', { src: '/favicon.svg', alt: '' }), 'Наставник'),
-    h('span', { class: 'muted small' }, 'Системний дизайн'),
+    s && s.course && h('span', { class: 'muted small' }, s.course.title),
     h('span', { class: 'spacer' }),
     s && h('span', { class: 'pill ' + (s.mode === 'model' ? 'model' : 'offline'), title: s.mode === 'model' ? 'Пояснення й оцінювання виконує модель' : 'Модель не підключена: матеріал уроків, оцінка за збігом понять' }, s.mode === 'model' ? '● модель підключена' : '○ без моделі'),
     s && h('span', { class: 'pill ' + (s.allowCloud ? 'cloud' : 'local'), title: s.allowCloud ? 'Дані навчання можуть надсилатись у хмарні API' : 'Дані не залишають ваш комп’ютер' }, s.allowCloud ? 'хмара дозволена' : 'приватно'),
+    h('button', { onclick: () => openVisuals(), 'aria-current': state.page === 'visuals' ? 'page' : null }, 'Візуали'),
     h('button', { onclick: openSettings }, 'Підключення'),
-  );
+  ].filter(Boolean));
 }
 
 function errorBox() { return state.error && h('div', { class: 'error', role: 'alert' }, state.error); }
@@ -331,7 +333,7 @@ function predictView(t) {
 function explainView(t) {
   const key = 'u:' + t.lessonId + t.beat; const clar = h('input', { type: 'text', placeholder: 'Що саме незрозуміло? (необов’язково)', 'aria-label': 'Що саме незрозуміло', value: state.drafts[key] || '', oninput: (e) => { state.drafts[key] = e.target.value; } });
   const last = t.beat + 1 >= t.beats;
-  return h('div', { class: 'card' }, h('div', { class: 'meta' }, h('b', null, `Урок ${t.n} із ${t.of}`), '· ', t.title, h('span', { class: 'pill' }, `частина ${t.beat + 1}/${t.beats}`)), md(t.markdown),
+  return h('div', { class: 'card' }, h('div', { class: 'meta' }, h('b', null, `Урок ${t.n} із ${t.of}`), '· ', t.title, h('span', { class: 'pill' }, `частина ${t.beat + 1}/${t.beats}`)), md(t.markdown), lessonVisuals(t),
     h('div', { class: 'row', style: 'margin-top:.8rem' }, h('button', { class: 'primary', 'data-autofocus': true, onclick: () => step({ ack: 'ok' }) }, last ? 'Зрозуміло — перевірити' : 'Зрозуміло — далі')),
     t.canRetry ? h('div', { class: 'row', style: 'margin-top:.6rem' }, h('div', { style: 'flex:1;min-width:220px' }, clar), h('button', { onclick: () => { const v = clar.value.trim(); state.drafts[key] = ''; step(v ? { ack: 'unclear', text: v } : { ack: 'unclear' }); } }, 'Поясніть інакше')) : null);
 }
@@ -434,11 +436,159 @@ function commit(dlg, ui, order, strong, cheap, embed, allow) {
 
 /* ───────── рендер ───────── */
 
+/* ───────── візуали: у пояснені уроку ───────── */
+
+async function loadVisuals(lessonId, force) {
+  if (!force && state.visualCache[lessonId]) return state.visualCache[lessonId];
+  const r = await api('GET', '/api/visuals/' + encodeURIComponent(lessonId));
+  state.visualCache[lessonId] = r.visuals;
+  return r.visuals;
+}
+
+function mountSafe(v, opts) {
+  try { return window.Visuals.mount(v, opts); }
+  catch (e) { return h('div', { class: 'error' }, 'Не вдалося показати візуал: ' + e.message); }
+}
+
+/** Lesson diagram synced with the current beat, plus other visuals on demand. */
+function lessonVisuals(t) {
+  const box = h('div', { class: 'lesson-visuals' });
+  if (!window.Visuals) return box;
+  loadVisuals(t.lessonId).then((list) => {
+    const main = list.find((x) => x.source === 'lesson');
+    const extra = list.filter((x) => x !== main);
+    const kids = [];
+    if (main && t.steps) kids.push(mountSafe(main.visual, { from: t.steps[0], to: t.steps[1], showText: false }));
+    if (extra.length) kids.push(h('details', { class: 'more-visuals' }, h('summary', null, `Інтерактивні макети до уроку (${extra.length})`), extra.map((x) => mountSafe(x.visual, {}))));
+    box.replaceChildren(...kids);
+  }).catch(() => { /* візуали необов’язкові */ });
+  return box;
+}
+
+/* ───────── сторінка «Візуали»: перегляд, редактор, генерація ───────── */
+
+function openVisuals() {
+  state.page = 'visuals';
+  const g = state.guide;
+  if (!state.vz.lessonId && g && g.lessons.length) state.vz.lessonId = g.lessons[0].id;
+  render();
+  refreshVisualList();
+}
+
+async function refreshVisualList() {
+  const vz = state.vz; if (!vz.lessonId) return;
+  try { vz.list = await loadVisuals(vz.lessonId, true); } catch (e) { vz.message = e.message; }
+  if (state.page === 'visuals') render();
+}
+
+function kindName(k) { return k === 'model3d' ? '3D-макет' : 'Схема'; }
+function sourceName(s) { return { lesson: 'з уроку', content: 'вбудований', user: 'ваш' }[s] || s; }
+
+function editJson(v) {
+  state.vz.json = JSON.stringify(v, null, 2); state.vz.errors = []; state.vz.message = '';
+  render();
+  const ta = document.getElementById('vz-json'); if (ta) { ta.focus(); ta.scrollTop = 0; }
+}
+
+async function newFromTemplate(kind) {
+  try {
+    const t = await api('GET', '/api/visuals/templates');
+    const v = structuredClone(t[kind]);
+    v.id = v.id + '-' + Math.random().toString(36).slice(2, 6);
+    editJson(v);
+  } catch (e) { state.vz.message = e.message; render(); }
+}
+
+function userVisuals() { return state.vz.list.filter((x) => x.source === 'user').map((x) => x.visual); }
+
+async function saveUserVisuals(list, message) {
+  const vz = state.vz; vz.busy = true; render();
+  try {
+    const r = await api('POST', '/api/visuals/' + encodeURIComponent(vz.lessonId), { visuals: list });
+    vz.list = r.visuals; state.visualCache[vz.lessonId] = r.visuals; vz.message = message; vz.errors = [];
+    if (state.guide && state.guide.visuals) state.guide.visuals[vz.lessonId] = r.visuals.filter((x) => x.source !== 'lesson').length;
+  } catch (e) { vz.message = ''; vz.errors = [e.message]; }
+  vz.busy = false; render();
+}
+
+async function saveCurrent() {
+  let v; try { v = JSON.parse(state.vz.json); } catch { state.vz.errors = ['Некоректний JSON: перевірте дужки й лапки.']; render(); return; }
+  const list = userVisuals().filter((x) => x.id !== v.id); list.push(v);
+  await saveUserVisuals(list, `Збережено «${v.title || v.id}» в уроці.`);
+}
+
+async function generate() {
+  const vz = state.vz; if (!vz.genPrompt.trim()) { vz.genError = 'Опишіть, що показати.'; render(); return; }
+  vz.busy = true; vz.genError = ''; render();
+  try {
+    const r = await api('POST', '/api/visuals/generate', { kind: vz.genKind, prompt: vz.genPrompt, lessonId: vz.lessonId });
+    vz.busy = false; editJson(r.visual); vz.message = 'Згенеровано: перевірте й за потреби виправте перед збереженням.'; render();
+    return;
+  } catch (e) { vz.genError = e.message; }
+  vz.busy = false; render();
+}
+
+let previewTimer = null;
+function schedulePreview() { clearTimeout(previewTimer); previewTimer = setTimeout(paintPreview, 350); }
+
+async function paintPreview() {
+  const out = document.getElementById('vz-preview'); const errs = document.getElementById('vz-errors');
+  if (!out || !errs) return;
+  const src = state.vz.json.trim();
+  if (!src) { out.replaceChildren(h('p', { class: 'muted small' }, 'Оберіть візуал зі списку, шаблон або згенеруйте новий: тут з’явиться живий перегляд.')); errs.replaceChildren(); return; }
+  let v; try { v = JSON.parse(src); } catch (e) { errs.replaceChildren(h('div', { class: 'error' }, 'Некоректний JSON: ' + e.message)); return; }
+  try {
+    const r = await api('POST', '/api/visuals/validate', { visual: v });
+    if (!r.ok) { errs.replaceChildren(h('div', { class: 'error', role: 'alert' }, h('b', null, 'Перевірка не пройдена'), h('ul', null, r.errors.map((x) => h('li', null, x))))); return; }
+    errs.replaceChildren(h('div', { class: 'notice', role: 'status' }, 'Перевірка пройдена.'));
+    out.replaceChildren(mountSafe(r.visual, {}));
+  } catch (e) { errs.replaceChildren(h('div', { class: 'error' }, e.message)); }
+}
+
+function visualsPage() {
+  const g = state.guide; const vz = state.vz; const modelOn = state.status && state.status.mode === 'model';
+  if (!g) return h('p', { class: 'muted' }, 'Завантаження…');
+  const counts = g.visuals || {};
+  const select = h('select', { id: 'vz-lesson', 'aria-label': 'Урок', onchange: (e) => { vz.lessonId = e.target.value; vz.list = []; render(); refreshVisualList(); } },
+    g.chapters.map((ch) => h('optgroup', { label: `${ch.n}. ${ch.t}` }, g.lessons.filter((l) => l.ch === ch.n).map((l) => h('option', { value: l.id, selected: l.id === vz.lessonId }, l.t + (counts[l.id] ? ` · макетів: ${counts[l.id]}` : ''))))));
+  const rows = vz.list.map((x) => h('div', { class: 'vz-row' },
+    h('div', { class: 'vz-row-main' }, h('b', null, x.visual.title), h('span', { class: 'pill' }, kindName(x.visual.kind)), h('span', { class: 'pill ' + (x.source === 'user' ? 'model' : '') }, sourceName(x.source)), h('span', { class: 'muted small' }, `кроків: ${x.visual.steps.length}`)),
+    h('div', { class: 'row' },
+      h('button', { onclick: () => editJson(x.source === 'user' ? x.visual : { ...x.visual, id: (x.visual.id + '-copy').slice(0, 40) }) }, x.source === 'user' ? 'Редагувати' : 'Редагувати копію'),
+      x.source === 'user' ? h('button', { class: 'ghost', disabled: vz.busy, onclick: () => saveUserVisuals(userVisuals().filter((v) => v.id !== x.visual.id), `Видалено «${x.visual.title}».`) }, 'Видалити') : null)));
+  const ta = h('textarea', { id: 'vz-json', class: 'mono', rows: 18, spellcheck: false, 'aria-label': 'JSON візуалу', value: vz.json, oninput: (e) => { vz.json = e.target.value; schedulePreview(); } });
+  const page = h('div', null,
+    h('h1', null, 'Візуали курсу'),
+    h('p', { class: 'muted' }, 'Покрокові схеми й 3D-макети «як це працює» для будь-якого уроку. Створюйте із шаблону, генеруйте за описом або редагуйте JSON: перевірка й перегляд оновлюються під час набору.'),
+    errorBox(),
+    h('div', { class: 'card' }, h('label', { class: 'field' }, h('span', null, 'Урок'), select),
+      vz.list.length ? h('div', { class: 'vz-list' }, rows) : h('p', { class: 'muted small' }, 'Для цього уроку ще немає візуалів. Створіть перший із шаблону або згенеруйте.')),
+    h('div', { class: 'card' },
+      h('h2', { style: 'margin-top:0' }, 'Створити'),
+      h('div', { class: 'row' }, h('button', { onclick: () => newFromTemplate('diagram') }, 'Нова схема з шаблону'), h('button', { onclick: () => newFromTemplate('model3d') }, 'Новий 3D-макет з шаблону')),
+      h('div', { class: 'vz-gen' },
+        h('label', { class: 'field' }, h('span', null, 'Опис для генерації'), h('textarea', { rows: 3, placeholder: 'Наприклад: як працює серце, по камерах і клапанах', value: vz.genPrompt, oninput: (e) => { vz.genPrompt = e.target.value; } })),
+        h('div', { class: 'row' },
+          h('select', { 'aria-label': 'Тип візуалу', onchange: (e) => { vz.genKind = e.target.value; } }, h('option', { value: 'diagram', selected: vz.genKind === 'diagram' }, 'Схема'), h('option', { value: 'model3d', selected: vz.genKind === 'model3d' }, '3D-макет')),
+          h('button', { class: 'primary', disabled: vz.busy || !modelOn, onclick: generate }, vz.busy ? 'Генерую…' : 'Згенерувати'),
+          !modelOn ? h('span', { class: 'muted small' }, 'Генерація потребує підключеної моделі («Підключення»). Шаблони працюють і без неї.') : null),
+        vz.genError ? h('div', { class: 'error', role: 'alert' }, vz.genError) : null)),
+    h('div', { class: 'card' },
+      h('h2', { style: 'margin-top:0' }, 'Редактор'),
+      vz.message ? h('div', { class: 'notice', role: 'status' }, vz.message) : null,
+      vz.errors.length ? h('div', { class: 'error', role: 'alert' }, vz.errors.join('\n')) : null,
+      h('div', { class: 'vz-editor' }, h('div', null, ta, h('div', { id: 'vz-errors' }), h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'primary', disabled: vz.busy || !vz.json.trim(), onclick: saveCurrent }, 'Зберегти в урок'), h('button', { class: 'ghost', disabled: !vz.json, onclick: () => { vz.json = ''; vz.message = ''; render(); } }, 'Очистити'))),
+        h('div', { id: 'vz-preview', class: 'vz-preview' }))),
+    h('button', { class: 'link', onclick: leave }, '← Повернутися до навчання'));
+  setTimeout(paintPreview, 0);
+  return page;
+}
+
 function render(keepFocus) {
   renderTop();
   const main = document.getElementById('main');
   const active = keepFocus ? document.activeElement : null;
-  const view = state.session ? sessionView() : homeView();
+  const view = state.page === 'visuals' ? visualsPage() : state.session ? sessionView() : homeView();
   main.replaceChildren(view);
   if (active && active.id && document.getElementById(active.id)) document.getElementById(active.id).focus();
 }

@@ -246,3 +246,55 @@ test('Файл конфігурації після змін маршрутиза
     assert.ok(statSync(c.cfgFile).isFile());
   } finally { await c.close(); }
 });
+
+test('Візуали: API списку, шаблонів, перевірки, збереження й генерації; статика visual.js; курс у статусі', async () => {
+  const gen: Script = (req) => {
+    const text = req.messages.map((m) => m.content).join('\n');
+    if (/author_request/.test(text)) return JSON.stringify({ kind: 'diagram', id: 'heart', title: 'Як працює серце', nodes: { a: { icon: 'heart', label: 'Передсердя', x: 0, y: 0 }, v: { icon: 'heart', label: 'Шлуночок', x: 2, y: 0 } }, edges: [['a', 'v']], steps: [{ title: 'Кров надходить', flow: [['a', 'v']] }] });
+    return smart(req, 0);
+  };
+  const c = await setup({ local: gen });
+  try {
+    const js = await fetch(c.base + '/visual.js');
+    assert.equal(js.status, 200); assert.equal(js.headers.get('content-type'), 'text/javascript; charset=utf-8');
+    assert.match(await (await fetch(c.base + '/')).text(), /<script src="\/visual\.js" defer><\/script>/);
+    const st = await (await fetch(c.base + '/api/status')).json() as any;
+    assert.equal(st.course.title, 'Системний дизайн');
+    const gi = await (await fetch(c.base + '/api/guide')).json() as any;
+    assert.equal(gi.visuals['redundancy'], 1);
+
+    const list = await (await fetch(c.base + '/api/visuals/redundancy')).json() as any;
+    assert.deepEqual(list.visuals.map((x: any) => x.source), ['lesson', 'content']);
+    assert.equal((await fetch(c.base + '/api/visuals/no-such-lesson')).status, 404);
+    const tpl = await (await fetch(c.base + '/api/visuals/templates')).json() as any;
+    assert.equal(tpl.diagram.kind, 'diagram'); assert.equal(tpl.model3d.kind, 'model3d');
+
+    const okv = await (await post(c, '/api/visuals/validate', { visual: tpl.model3d })).json() as any;
+    assert.equal(okv.ok, true);
+    const badv = await (await post(c, '/api/visuals/validate', { visual: { kind: 'diagram' } })).json() as any;
+    assert.equal(badv.ok, false); assert.ok(badv.errors.length > 0);
+
+    const saved = await post(c, '/api/visuals/caching', { visuals: [tpl.diagram] });
+    assert.equal(saved.status, 200);
+    assert.deepEqual(((await saved.json()) as any).visuals.map((x: any) => x.source), ['lesson', 'user']);
+    assert.ok(readFileSync(join(c.dir, 'visuals', 'caching.json'), 'utf8').includes('water-cycle'));
+    const rejected = await post(c, '/api/visuals/caching', { visuals: [{ kind: 'model3d', id: 'x' }] });
+    assert.equal(rejected.status, 400);
+
+    const g = await post(c, '/api/visuals/generate', { kind: 'diagram', prompt: 'як працює серце', lessonId: 'caching' });
+    assert.equal(g.status, 200);
+    const gj = await g.json() as any;
+    assert.equal(gj.visual.id, 'heart'); assert.equal(gj.connector, 'ollama');
+    assert.equal((await post(c, '/api/visuals/generate', { kind: 'video', prompt: 'x' })).status, 400);
+    assert.equal((await post(c, '/api/visuals/generate', { kind: 'diagram', prompt: '' })).status, 400);
+  } finally { await c.close(); }
+});
+
+test('Візуали: генерація без доступної моделі — 503, а не падіння', async () => {
+  const c = await setup({ local: down, cloud: down, allowCloud: false });
+  try {
+    const r = await post(c, '/api/visuals/generate', { kind: 'model3d', prompt: 'двигун' });
+    assert.ok(r.status >= 500 && r.status < 600, String(r.status));
+    assert.ok(((await r.json()) as any).error.message);
+  } finally { await c.close(); }
+});

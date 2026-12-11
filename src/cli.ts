@@ -19,7 +19,7 @@ const bold = (s: string): string => c(1, s), dim = (s: string): string => c(2, s
 const out = (s = ''): void => { process.stdout.write(s + '\n'); };
 const err = (s: string): void => { process.stderr.write(s + '\n'); };
 
-const HELP = `mentor ${VERSION}: AI-наставник для посібника «Системний дизайн»
+const HELP = `mentor ${VERSION}: AI-наставник для самонавчання за будь-яким курсом (вміст у content/: course.json, guide.json, graph.json, visuals/)
 
 Використання: mentor <команда> [параметри]
 
@@ -249,7 +249,7 @@ async function cmdChat(args: string[]): Promise<number> {
     return String(r.value).trim();
   };
   try {
-    out(bold('Наставник · системний дизайн') + dim(app.status().mode === 'model' ? '  (модель підключена)' : '  (без моделі)'));
+    out(bold(`Наставник · ${app.guide.course.title}`) + dim(app.status().mode === 'model' ? '  (модель підключена)' : '  (без моделі)'));
     let goal: StartGoal;
     if (values.goal) goal = parseGoalArg(values.goal, app);
     else {

@@ -33,7 +33,7 @@ export type Turn =
   | { type: 'probe' | 'check' | 'review'; q: QuestionPublic; n: number; of: number; repair?: boolean }
   | { type: 'plan'; plan: Plan; known: { id: string; title: string }[] }
   | { type: 'predict'; lessonId: string; title: string; prompt: string; n: number; of: number }
-  | { type: 'explain'; lessonId: string; title: string; beat: number; beats: number; markdown: string; n: number; of: number; canRetry: boolean }
+  | { type: 'explain'; lessonId: string; title: string; beat: number; beats: number; markdown: string; n: number; of: number; canRetry: boolean; /** Lesson steps covered by this beat: [from, to). */ steps: [number, number] }
   | { type: 'practice'; index: number; of: number; prompt: string; hints: number; maxHints: number; lessons: { id: string; title: string }[] }
   | { type: 'summary'; summary: Summary }
   | { type: 'info'; text: string };
@@ -300,7 +300,7 @@ export class Tutor {
         const extra = (await this.r.search(stripMd(beats[beat]?.[0]?.t ?? lesson.t), { k: 3, kinds: ['card'], lessonId: lesson.id }))
           .filter((h) => h.doc.lessonId === lesson.id).slice(0, 2).map((h) => `- ${h.doc.title}: ${h.doc.text.slice(0, 350)}`).join('\n');
         const res = await this.llm!.run('strong', explainMessages({
-          lesson, beat, beats: beats.length, material, extra,
+          subject: this.g.course.subject, lesson, beat, beats: beats.length, material, extra,
           ...(s.teach.prediction && beat === 0 ? { prediction: s.teach.prediction } : {}),
           ...(unclear ? { unclear } : {}), attempt,
         }), { ...(emit ? { onDelta: emit } : {}), maxTokens: 800 });
@@ -316,7 +316,8 @@ export class Tutor {
     if (!markdown) {
       markdown = attempt > 0 ? this.offlineAlt(lesson, beat) : material;
     }
-    s.turn = { type: 'explain', lessonId: lesson.id, title: lesson.t, beat, beats: beats.length, markdown, n: s.teach.idx + 1, of: s.plan!.steps.length, canRetry: attempt < 2 };
+    const from = beats.slice(0, beat).reduce((a, b) => a + b.length, 0);
+    s.turn = { type: 'explain', lessonId: lesson.id, title: lesson.t, beat, beats: beats.length, markdown, n: s.teach.idx + 1, of: s.plan!.steps.length, canRetry: attempt < 2, steps: [from, from + (beats[beat]?.length ?? 0)] };
     void learner;
     return s;
   }
@@ -381,7 +382,7 @@ export class Tutor {
     let item: PracticeItem | undefined;
     if (this.modelOn()) {
       try {
-        const r = await askJson(this.llm!, 'strong', problemMessages(prob.symptom, lessons.map((l) => this.g.byId.get(l)!)), validateProblem, { maxTokens: 900 });
+        const r = await askJson(this.llm!, 'strong', problemMessages(this.g.course.subject, prob.symptom, lessons.map((l) => this.g.byId.get(l)!)), validateProblem, { maxTokens: 900 });
         if (r) item = { prompt: r.value.prompt, rubric: r.value.rubric, hints: r.value.hints, lessons, symptom: prob.symptom, reference: this.referenceOf(lessons) };
       } catch (e) {
         if (e instanceof MentorError && e.code === 'aborted') throw e;
@@ -419,7 +420,7 @@ export class Tutor {
     }
     const text = (input.text ?? '').trim();
     if (!text && !input.dontKnow) return { feedback: { kind: 'info', score: 0, text: 'Напишіть відповідь або попросіть підказку.' }, advance: false };
-    const g = text ? await grade(this.modelOn() ? this.llm : undefined, { question: item.prompt, reference: item.reference, rubric: item.rubric, answer: text }) : undefined;
+    const g = text ? await grade(this.modelOn() ? this.llm : undefined, { subject: this.g.course.subject, question: item.prompt, reference: item.reference, rubric: item.rubric, answer: text }) : undefined;
     if (g?.notice) { notices.push(g.notice); s.mode = 'offline'; }
     const raw = g ? g.result.score : 0;
     const score = Math.max(0, raw - 0.12 * s.practice.hints);
@@ -491,7 +492,7 @@ export class Tutor {
     }
     if (this.modelOn()) {
       try {
-        const r = await askJson(this.llm!, 'cheap', genQuestionMessages(lesson, s.usedPrompts.slice(-4)), validateGenQuestion, { temperature: 0.4, maxTokens: 600 });
+        const r = await askJson(this.llm!, 'cheap', genQuestionMessages(this.g.course.subject, lesson, s.usedPrompts.slice(-4)), validateGenQuestion, { temperature: 0.4, maxTokens: 600 });
         if (r) {
           s.usedPrompts.push(r.value.question);
           return { id: `gen:${lessonId}:${s.usedPrompts.length}`, lessonId, lessonTitle: lesson.t, kind: 'mc', prompt: r.value.question, options: r.value.options, answerIdx: r.value.answer, explanation: r.value.explanation, reference: r.value.explanation, rubric: [], source: 'model' };
@@ -532,7 +533,7 @@ export class Tutor {
       const text = (input.text ?? '').trim();
       if (input.dontKnow || !text) { score = 0; guess = 0.05; fb = { kind: 'wrong', score, text: 'Нічого страшного: розберемо далі.', explanation: q.reference }; }
       else {
-        const g = await grade(this.modelOn() ? this.llm : undefined, { question: q.prompt, reference: q.reference, rubric: q.rubric, answer: text });
+        const g = await grade(this.modelOn() ? this.llm : undefined, { subject: this.g.course.subject, question: q.prompt, reference: q.reference, rubric: q.rubric, answer: text });
         if (g.notice) { notices.push(g.notice); s.mode = 'offline'; }
         score = g.result.score;
         fb = { kind: g.result.verdict, score, mode: g.mode, text: g.result.feedback || (score >= 0.75 ? 'Добре.' : 'Є що доповнити.'), explanation: q.reference, ...(g.result.missing.length ? { missing: g.result.missing } : {}) };
@@ -553,7 +554,7 @@ export class Tutor {
     if (sources.length === 0) return { answer: 'У посібнику немає матеріалу на це питання. Спробуйте переформулювати його іншими словами.', sources, mode: this.modelOn() ? 'model' : 'offline' };
     if (this.modelOn()) {
       try {
-        const res = await this.llm!.run('strong', askMessages(question, sources, o.lessonId ? this.title(o.lessonId) : undefined), { ...(o.onDelta ? { onDelta: o.onDelta } : {}), maxTokens: 700, ...(o.signal ? { signal: o.signal } : {}) });
+        const res = await this.llm!.run('strong', askMessages(this.g.course.subject, question, sources, o.lessonId ? this.title(o.lessonId) : undefined), { ...(o.onDelta ? { onDelta: o.onDelta } : {}), maxTokens: 700, ...(o.signal ? { signal: o.signal } : {}) });
         if (res.text.trim()) return { answer: res.text.trim(), sources, mode: 'model' };
       } catch (e) {
         if (e instanceof MentorError && e.code === 'aborted') throw e;

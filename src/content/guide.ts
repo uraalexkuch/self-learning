@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { MentorError } from '../util/errors.js';
@@ -15,7 +15,10 @@ export interface Chapter { n: number; t: string; d: string }
 export interface Path { id: string; t: string; d: string; ids: string[] }
 export interface Problem { symptom: string; lessons: string[] }
 
+export interface Course { title: string; subject: string; description: string }
+
 export interface Guide {
+  course: Course;
   lessons: Lesson[];
   byId: Map<string, Lesson>;
   order: Map<string, number>;
@@ -37,6 +40,7 @@ export function loadGuide(dir: string = defaultContentDir): Guide {
     paths: Path[]; problems: [string, string[]][];
   };
   const graph = JSON.parse(readFileSync(join(dir, 'graph.json'), 'utf8')) as { quizLesson: string[]; prereqs: Record<string, string[]> };
+  const course = readCourse(dir);
   const byId = new Map(g.lessons.map((l) => [l.id, l]));
   const order = new Map(g.lessons.map((l, i) => [l.id, i]));
   const errors: string[] = [];
@@ -61,9 +65,21 @@ export function loadGuide(dir: string = defaultContentDir): Guide {
   if (errors.length) throw new MentorError('config', 'Контент посібника пошкоджено:\n- ' + errors.join('\n- '));
 
   return {
-    lessons: g.lessons, byId, order, chapters: g.chapters, themes: g.themes, cards: g.cards, quiz,
+    course, lessons: g.lessons, byId, order, chapters: g.chapters, themes: g.themes, cards: g.cards, quiz,
     paths: g.paths, problems: g.problems.map(([symptom, lessons]) => ({ symptom, lessons })), prereqs,
   };
+}
+
+/** Course metadata from `course.json`: the platform itself knows nothing about the subject. */
+function readCourse(dir: string): Course {
+  const p = join(dir, 'course.json');
+  if (!existsSync(p)) return { title: 'Курс', subject: 'матеріал курсу', description: '' };
+  let j: Record<string, unknown>;
+  try { j = JSON.parse(readFileSync(p, 'utf8')) as Record<string, unknown>; } catch { throw new MentorError('config', 'course.json: некоректний JSON'); }
+  const s = (k: string, max: number): string => (typeof j[k] === 'string' ? (j[k] as string).trim().slice(0, max) : '');
+  const title = s('title', 120); const subject = s('subject', 120);
+  if (!title || !subject) throw new MentorError('config', 'course.json: потрібні непорожні title і subject');
+  return { title, subject, description: s('description', 500) };
 }
 
 function findCycle(graph: Map<string, string[]>): string[] | null {

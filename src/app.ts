@@ -4,7 +4,8 @@ import { buildConnectors } from './connectors/factory.js';
 import { classifyBaseUrl } from './connectors/base.js';
 import { Router } from './connectors/router.js';
 import type { Connector, ConnectorKind } from './connectors/types.js';
-import { loadGuide, stripMd, type Guide } from './content/guide.js';
+import { defaultContentDir, loadGuide, stripMd, type Guide } from './content/guide.js';
+import { VisualLibrary } from './content/visual-library.js';
 import { RouterLlm, type Llm } from './learn/llm.js';
 import { FileStore, type Store } from './learn/store.js';
 import { Tutor } from './learn/tutor.js';
@@ -23,6 +24,8 @@ export interface AppOptions {
   configFile?: string;
   home?: string;
   guide?: Guide;
+  /** Course content directory (visuals are read from its `visuals/` subfolder). */
+  contentDir?: string;
   /** Підміна моделі (тести). Інакше — Router поверх конекторів із конфігурації. */
   llm?: Llm;
   connectors?: Map<string, Connector>;
@@ -47,6 +50,7 @@ export class App {
   readonly retriever: Retriever;
   readonly tutor: Tutor;
   readonly store: Store;
+  readonly visuals: VisualLibrary;
   readonly qdrant: QdrantClient | undefined;
   readonly qdrantKind: ConnectorKind | undefined;
   readonly whisper: WhisperClient | undefined;
@@ -65,6 +69,7 @@ export class App {
     this.llm = o.llm ?? new RouterLlm(this.router);
     this.retriever = new Retriever(this.guide);
     this.store = o.store ?? new FileStore(join(this.home, 'data'));
+    this.visuals = new VisualLibrary(this.guide, o.contentDir ?? defaultContentDir, join(this.home, 'visuals'));
 
     const svc = this.config.services;
     if (svc.qdrant) {
@@ -110,6 +115,7 @@ export class App {
         qdrant: this.qdrant ? { enabled: true, kind: this.qdrantKind, host: hostOf(this.config.services.qdrant!.url), blocked: this.qdrantKind === 'cloud' && !routing.allowCloud, vectorError: this.retriever.vectorError ?? null } : { enabled: false },
         whisper: this.whisper ? { enabled: true, kind: this.whisperKind, host: hostOf(this.config.services.whisper!.baseUrl), blocked: this.whisperKind === 'cloud' && !routing.allowCloud } : { enabled: false },
       },
+      course: this.guide.course,
       guide: { lessons: this.guide.lessons.length, cards: this.guide.cards.length, quiz: this.guide.quiz.length },
     };
   }
@@ -157,6 +163,7 @@ export class App {
     return {
       chapters: g.chapters,
       lessons: g.lessons.map((l) => ({ id: l.id, ch: l.ch, t: l.t, min: l.min, lvl: l.lvl, lead: stripMd(l.lead) })),
+      visuals: this.visuals.counts(),
       paths: g.paths.map((p) => ({ id: p.id, t: p.t, d: p.d, ids: p.ids })),
       problems: g.problems.map((p, i) => ({ index: i, symptom: p.symptom, lessons: p.lessons })),
     };

@@ -9,6 +9,7 @@ import { MemoryStore } from '../src/learn/store.js';
 import { FakeConnector } from './helpers/fake-connector.js';
 import { startMock, json } from './helpers/mock-server.js';
 import type { Connector } from '../src/connectors/types.js';
+import { FIXTURE_DIR, loadFixture } from './helpers/fixture.js';
 
 function mk(o: { qdrantUrl: string; allowCloud: boolean; embedKind?: 'local' | 'cloud' }) {
   const dir = mkdtempSync(join(tmpdir(), 'mentor-app-'));
@@ -18,7 +19,7 @@ function mk(o: { qdrantUrl: string; allowCloud: boolean; embedKind?: 'local' | '
     services: { qdrant: { url: o.qdrantUrl, collection: 'c' } },
   });
   const emb = new FakeConnector('emb', o.embedKind ?? 'local', () => 'x', true);
-  const app = new App({ config, configFile: join(dir, 'c.json'), home: dir, connectors: new Map<string, Connector>([['emb', emb]]), store: new MemoryStore(), env: {} });
+  const app = new App({ config, configFile: join(dir, 'c.json'), home: dir, connectors: new Map<string, Connector>([['emb', emb]]), store: new MemoryStore(), env: {}, guide: loadFixture(), contentDir: FIXTURE_DIR });
   return { app, emb };
 }
 

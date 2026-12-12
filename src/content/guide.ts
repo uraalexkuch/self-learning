@@ -1,6 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { MentorError } from '../util/errors.js';
 
 export interface Step { k: string; t: string; b: string; i?: string; lbl?: string }
@@ -31,18 +30,75 @@ export interface Guide {
   prereqs: Map<string, string[]>;
 }
 
-const here = dirname(fileURLToPath(import.meta.url));
-export const defaultContentDir = join(here, '..', '..', 'content');
+interface RawGuide {
+  chapters: Chapter[]; lessons: Lesson[]; quiz: Omit<QuizQ, 'idx' | 'lesson'>[]; themes: Theme[]; cards: Card[];
+  paths: Path[]; problems: [string, string[]][];
+}
+interface RawGraph { quizLesson: string[]; prereqs: Record<string, string[]> }
 
-export function loadGuide(dir: string = defaultContentDir): Guide {
-  const g = JSON.parse(readFileSync(join(dir, 'guide.json'), 'utf8')) as {
-    chapters: Chapter[]; lessons: Lesson[]; quiz: Omit<QuizQ, 'idx' | 'lesson'>[]; themes: Theme[]; cards: Card[];
-    paths: Path[]; problems: [string, string[]][];
+/** Reads a course folder: course.json, guide.json, graph.json. */
+export function loadGuide(dir: string): Guide {
+  const read = (f: string): unknown => {
+    const p = join(dir, f);
+    if (!existsSync(p)) throw new MentorError('config', `У курсі немає файлу ${f}`);
+    try { return JSON.parse(readFileSync(p, 'utf8')); } catch { throw new MentorError('config', `${f}: некоректний JSON`); }
   };
-  const graph = JSON.parse(readFileSync(join(dir, 'graph.json'), 'utf8')) as { quizLesson: string[]; prereqs: Record<string, string[]> };
-  const course = readCourse(dir);
-  const byId = new Map(g.lessons.map((l) => [l.id, l]));
-  const order = new Map(g.lessons.map((l, i) => [l.id, i]));
+  return parseGuide({ course: read('course.json'), guide: read('guide.json'), graph: read('graph.json') });
+}
+
+const isObj = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
+const isStr = (x: unknown): x is string => typeof x === 'string';
+const isStrArr = (x: unknown): x is string[] => Array.isArray(x) && x.every(isStr);
+
+/** Shape checks before the cross-reference checks: an imported file must not crash the tutor later. */
+function shapeErrors(g: Record<string, unknown>, graph: Record<string, unknown>): string[] {
+  const e: string[] = [];
+  for (const k of ['chapters', 'lessons', 'quiz', 'themes', 'cards', 'paths', 'problems']) if (!Array.isArray(g[k])) e.push(`guide.${k}: потрібен масив`);
+  if (!isStrArr(graph['quizLesson'])) e.push('graph.quizLesson: потрібен масив рядків');
+  if (!isObj(graph['prereqs'])) e.push('graph.prereqs: потрібен об’єкт');
+  if (e.length) return e;
+  const lessons = g['lessons'] as unknown[];
+  if (lessons.length === 0) e.push('guide.lessons: курс без уроків');
+  const ids = new Set<string>();
+  lessons.forEach((l, i) => {
+    const w = `lessons[${i}]`;
+    if (!isObj(l)) { e.push(`${w}: потрібен об’єкт`); return; }
+    if (!isStr(l['id']) || !/^[a-z0-9-]{1,60}$/.test(l['id'])) e.push(`${w}.id: латиниця в нижньому регістрі, цифри, дефіс (до 60)`);
+    else if (ids.has(l['id'])) e.push(`${w}.id: повтор «${l['id']}»`); else ids.add(l['id']);
+    if (typeof l['ch'] !== 'number') e.push(`${w}.ch: номер розділу`);
+    if (!isStr(l['t']) || !l['t'].trim()) e.push(`${w}.t: назва уроку`);
+    if (typeof l['min'] !== 'number') e.push(`${w}.min: тривалість у хвилинах`);
+    if (!isStr(l['lead'])) e.push(`${w}.lead: короткий вступ`);
+    if (!isStrArr(l['learn'])) e.push(`${w}.learn: масив рядків`);
+    if (l['mt'] !== undefined && !isObj(l['mt'])) e.push(`${w}.mt: об’єкт`);
+    if (!Array.isArray(l['S']) || l['S'].length === 0) e.push(`${w}.S: хоча б один крок`);
+    else (l['S'] as unknown[]).forEach((st, j) => {
+      if (!isObj(st) || !isStr(st['k']) || !isStr(st['t']) || !isStr(st['b'])) e.push(`${w}.S[${j}]: потрібні рядки k, t, b`);
+    });
+  });
+  (g['quiz'] as unknown[]).forEach((q, i) => {
+    if (!isObj(q) || !isStr(q['q']) || !isStrArr(q['o']) || typeof q['a'] !== 'number' || !isStr(q['e']) || typeof q['ch'] !== 'number') e.push(`quiz[${i}]: потрібні ch, q, o[], a, e`);
+  });
+  (g['cards'] as unknown[]).forEach((c, i) => {
+    if (!isObj(c) || !isStr(c['id']) || !isStr(c['t']) || !isStr(c['x']) || !isStrArr(c['pts']) || !(c['ls'] === null || isStr(c['ls']))) e.push(`cards[${i}]: потрібні id, t, x, pts[], ls`);
+  });
+  (g['paths'] as unknown[]).forEach((x, i) => { if (!isObj(x) || !isStr(x['id']) || !isStr(x['t']) || !isStr(x['d']) || !isStrArr(x['ids'])) e.push(`paths[${i}]: потрібні id, t, d, ids[]`); });
+  (g['problems'] as unknown[]).forEach((x, i) => { if (!Array.isArray(x) || !isStr(x[0]) || !isStrArr(x[1])) e.push(`problems[${i}]: потрібна пара [симптом, [уроки]]`); });
+  (g['chapters'] as unknown[]).forEach((x, i) => { if (!isObj(x) || typeof x['n'] !== 'number' || !isStr(x['t'])) e.push(`chapters[${i}]: потрібні n, t`); });
+  return e;
+}
+
+/** Validates a course from parsed JSON (files or an imported bundle) and builds the in-memory guide. */
+export function parseGuide(raw: { course: unknown; guide: unknown; graph: unknown }): Guide {
+  const course = parseCourse(raw.course);
+  if (!isObj(raw.guide) || !isObj(raw.graph)) throw new MentorError('config', 'Курс пошкоджено: guide і graph мають бути об’єктами');
+  const shape = shapeErrors(raw.guide, raw.graph);
+  if (shape.length) throw new MentorError('config', 'Курс пошкоджено:\n- ' + shape.slice(0, 30).join('\n- '));
+  const g = raw.guide as unknown as RawGuide;
+  const graph = raw.graph as unknown as RawGraph;
+  const byId = new Map(g.lessons.map((l) => [l.id, { ...l, mt: l.mt ?? {} }]));
+  const lessons = [...byId.values()];
+  const order = new Map(lessons.map((l, i) => [l.id, i]));
   const errors: string[] = [];
 
   if (graph.quizLesson.length !== g.quiz.length) errors.push(`quizLesson (${graph.quizLesson.length}) ≠ quiz (${g.quiz.length})`);
@@ -52,31 +108,40 @@ export function loadGuide(dir: string = defaultContentDir): Guide {
     if (q.a < 0 || q.a >= q.o.length) errors.push(`quiz[${q.idx}] → індекс відповіді поза межами`);
   }
   const prereqs = new Map<string, string[]>();
-  for (const l of g.lessons) {
+  for (const l of lessons) {
     const p = graph.prereqs[l.id];
     if (!p) errors.push(`немає prereqs для «${l.id}»`);
-    prereqs.set(l.id, p ?? []);
-    for (const x of p ?? []) if (!byId.has(x)) errors.push(`prereq «${x}» уроку «${l.id}» не існує`);
+    else if (!isStrArr(p)) errors.push(`prereqs «${l.id}»: масив id уроків`);
+    const list = isStrArr(p) ? p : [];
+    prereqs.set(l.id, list);
+    for (const x of list) if (!byId.has(x)) errors.push(`prereq «${x}» уроку «${l.id}» не існує`);
   }
   for (const id of Object.keys(graph.prereqs)) if (!byId.has(id)) errors.push(`prereqs: зайвий урок «${id}»`);
   const cyc = findCycle(prereqs);
   if (cyc) errors.push('цикл у prereqs: ' + cyc.join(' → '));
   for (const c of g.cards) if (c.ls && !byId.has(c.ls)) errors.push(`картка ${c.id}: невідомий урок «${c.ls}»`);
-  if (errors.length) throw new MentorError('config', 'Контент посібника пошкоджено:\n- ' + errors.join('\n- '));
+  for (const p of g.paths) for (const id of p.ids) if (!byId.has(id)) errors.push(`шлях ${p.id}: невідомий урок «${id}»`);
+  for (const [s, ls] of g.problems) for (const id of ls) if (!byId.has(id)) errors.push(`проблема «${s}»: невідомий урок «${id}»`);
+  if (errors.length) throw new MentorError('config', 'Курс пошкоджено:\n- ' + errors.slice(0, 30).join('\n- '));
 
   return {
-    course, lessons: g.lessons, byId, order, chapters: g.chapters, themes: g.themes, cards: g.cards, quiz,
-    paths: g.paths, problems: g.problems.map(([symptom, lessons]) => ({ symptom, lessons })), prereqs,
+    course, lessons, byId, order, chapters: g.chapters, themes: g.themes, cards: g.cards, quiz,
+    paths: g.paths, problems: g.problems.map(([symptom, ls]) => ({ symptom, lessons: ls })), prereqs,
   };
 }
 
-/** Course metadata from `course.json`: the platform itself knows nothing about the subject. */
-function readCourse(dir: string): Course {
-  const p = join(dir, 'course.json');
-  if (!existsSync(p)) return { title: 'Курс', subject: 'матеріал курсу', description: '' };
-  let j: Record<string, unknown>;
-  try { j = JSON.parse(readFileSync(p, 'utf8')) as Record<string, unknown>; } catch { throw new MentorError('config', 'course.json: некоректний JSON'); }
-  const s = (k: string, max: number): string => (typeof j[k] === 'string' ? (j[k] as string).trim().slice(0, max) : '');
+/** A guide with no lessons: the tutor runs, but there is nothing to learn until a course is imported. */
+export function emptyGuide(): Guide {
+  return {
+    course: { title: 'Курс не додано', subject: 'матеріал курсу', description: '' },
+    lessons: [], byId: new Map(), order: new Map(), chapters: [], themes: [], cards: [], quiz: [], paths: [], problems: [], prereqs: new Map(),
+  };
+}
+
+/** Course metadata: the platform itself knows nothing about the subject. */
+function parseCourse(j: unknown): Course {
+  if (!isObj(j)) throw new MentorError('config', 'course.json: потрібен об’єкт');
+  const s = (k: string, max: number): string => (isStr(j[k]) ? (j[k] as string).trim().slice(0, max) : '');
   const title = s('title', 120); const subject = s('subject', 120);
   if (!title || !subject) throw new MentorError('config', 'course.json: потрібні непорожні title і subject');
   return { title, subject, description: s('description', 500) };

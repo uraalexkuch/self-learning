@@ -8,7 +8,8 @@ import { App, VERSION } from './app.js';
 import { classifyBaseUrl } from './connectors/base.js';
 import { PRESETS, presetById } from './connectors/presets.js';
 import { configPath, loadConfig, mentorHome, readSecrets, saveConfig, setSecret, validateConfig, type MentorConfig } from './config.js';
-import { loadGuide, stripMd } from './content/guide.js';
+import { CourseLibrary } from './content/courses.js';
+import { stripMd } from './content/guide.js';
 import type { Input, StepResult, StartGoal } from './learn/tutor.js';
 import { createMentorServer, listen } from './server/server.js';
 import { MentorError, errMessage } from './util/errors.js';
@@ -19,17 +20,18 @@ const bold = (s: string): string => c(1, s), dim = (s: string): string => c(2, s
 const out = (s = ''): void => { process.stdout.write(s + '\n'); };
 const err = (s: string): void => { process.stderr.write(s + '\n'); };
 
-const HELP = `mentor ${VERSION}: AI-наставник для самонавчання за будь-яким курсом (вміст у content/: course.json, guide.json, graph.json, visuals/)
+const HELP = `mentor ${VERSION}: AI-наставник для самонавчання за будь-яким курсом, який ви імпортуєте
 
 Використання: mentor <команда> [параметри]
 
   serve [--port N] [--host H]    запустити веб-інтерфейс (за замовчуванням http://127.0.0.1:4317)
   chat [--goal ...] [--skip-probe]  навчатися в терміналі (мета: path:<id> | lesson:<id> | problem:<n> | довільний запит)
-  doctor                         перевірити конфігурацію, вміст посібника і доступність конекторів
+  course list | course import <файл.json|тека> | course use <id> | course rm <id>   курси (формат: docs/course-format.md)
+  doctor                         перевірити конфігурацію, активний курс і доступність конекторів
   init [--preset a,b] [--force]  створити config.json із шаблонів (${PRESETS.map((p) => p.id).join(', ')})
   connectors                     показати налаштовані конектори
   key set <id> | key rm <id> | key list   ключі API (зберігаються окремо від конфігурації, файл 0600)
-  index [--force]                проіндексувати посібник у Qdrant (потрібні services.qdrant і конектор ембедінгів)
+  index [--force]                проіндексувати активний курс у Qdrant (потрібні services.qdrant і конектор ембедінгів)
 
 Каталог даних: ${mentorHome()} (змінна MENTOR_HOME), конфігурація: ${configPath()} (MENTOR_CONFIG).`;
 
@@ -44,6 +46,7 @@ export async function main(argv: string[]): Promise<number> {
       case 'connectors': return cmdConnectors();
       case 'key': return await cmdKey(rest);
       case 'index': return await cmdIndex(rest);
+      case 'course': return cmdCourse(rest);
       case undefined: case 'help': case '--help': case '-h': out(HELP); return 0;
       case '--version': case '-v': out(VERSION); return 0;
       default: err(`Невідома команда «${cmd}».\n`); err(HELP); return 2;
@@ -68,7 +71,7 @@ async function cmdServe(args: string[]): Promise<number> {
   const addr = await listen(server, host, port);
   const st = app.status();
   out(bold(`Наставник працює: http://${addr.host.includes(':') ? `[${addr.host}]` : addr.host}:${addr.port}`));
-  out(`Режим: ${st.mode === 'model' ? green('модель підключена') : yellow('без моделі (матеріал посібника й наближене оцінювання)')} · хмара ${st.allowCloud ? yellow('дозволена') : green('вимкнена (приватно)')}`);
+  out(`Режим: ${st.mode === 'model' ? green('модель підключена') : yellow('без моделі (матеріал курсу й наближене оцінювання)')} · хмара ${st.allowCloud ? yellow('дозволена') : green('вимкнена (приватно)')}`);
   for (const k of st.connectors) out(`  • ${k.label} [${k.kind === 'cloud' ? 'хмара' : 'локально'}] ${k.host}${k.blocked ? dim(' — заблоковано політикою приватності') : ''}`);
   if (!loadConfig().fromFile) out(dim(`Конфігурації немає, працюють типові налаштування. Створіть її: mentor init (файл ${configPath()})`));
   if (!isLoopback(host)) err(yellow('УВАГА: сервер відкрито не лише для цього комп’ютера. Автентифікації немає: будь-хто в мережі зможе користуватись вашими конекторами й ключами.'));
@@ -90,8 +93,9 @@ async function cmdDoctor(): Promise<number> {
   let loaded: ReturnType<typeof loadConfig>;
   try { loaded = loadConfig(); } catch (e) { fail(errMessage(e)); return 3; }
   loaded.fromFile ? ok(`Конфігурація: ${loaded.path}`) : warn(`Файлу конфігурації немає (${loaded.path}); використано типові налаштування. Створіть: mentor init`);
-  try { const g = loadGuide(); ok(`Посібник: ${g.lessons.length} уроків, ${g.cards.length} карток, ${g.quiz.length} питань; граф передумов без циклів`); } catch (e) { fail('Вміст посібника: ' + errMessage(e)); }
   const app = new App({ config: loaded.config });
+  if (app.hasCourse) { const g = app.guide; ok(`Курс «${g.course.title}»: ${g.lessons.length} уроків, ${g.cards.length} карток, ${g.quiz.length} питань; граф передумов без циклів`); }
+  else warn('Курс не імпортовано: mentor course import <файл>');
   const routing = app.router.getRouting();
   routing.allowCloud && app.router.all().some((k) => k.kind === 'cloud') ? warn('allowCloud=true: дані навчання можуть надсилатися в хмарні API') : ok(routing.allowCloud ? 'Хмарних конекторів немає: дані не залишають комп’ютер' : 'allowCloud=false: нуль трафіку в хмару');
   const results = await Promise.all(app.router.all().map(async (k) => {
@@ -106,7 +110,7 @@ async function cmdDoctor(): Promise<number> {
     else warn(`${tag}: ${r.h.detail}`);
     if (r.k.kind === 'cloud' && !r.k.hasKey) warn(`  немає ключа для «${r.k.id}»: змінна середовища (apiKeyEnv) або «mentor key set ${r.k.id}»`);
   }
-  usable ? ok('Є принаймні один працездатний конектор: режим «модель»') : warn('Жоден конектор не відповідає: наставник працюватиме без моделі (матеріал посібника + наближена оцінка)');
+  usable ? ok('Є принаймні один працездатний конектор: режим «модель»') : warn('Жоден конектор не відповідає: наставник працюватиме без моделі (матеріал курсу + наближена оцінка)');
   const sv = app.status().services;
   if (sv.qdrant.enabled && app.qdrant) {
     if (app.qdrantKind === 'cloud' && !routing.allowCloud) out(dim('– Qdrant: пропущено (хмара, allowCloud=false)'));
@@ -214,14 +218,37 @@ async function cmdIndex(args: string[]): Promise<number> {
   if (!emb) throw new MentorError('config', 'Немає доступного конектора для ембедінгів: додайте його в routing.embed (і дозвольте хмару, якщо він хмарний)');
   const cfgEmb = app.config.connectors.find((k) => k.id === emb.id);
   const model = `${emb.id}:${cfgEmb?.embedModel ?? app.config.services.embeddings?.model ?? 'default'}`;
-  out(`Індексую ${app.retriever.docs.length} фрагментів через «${emb.label}» у Qdrant (${app.config.services.qdrant.collection ?? 'mentor_guide'})…`);
+  if (!app.hasCourse) throw new MentorError('config', 'Курс не імпортовано: mentor course import <файл>');
+  out(`Індексую ${app.retriever.docs.length} фрагментів через «${emb.label}» у Qdrant (${app.qdrant.collection})…`);
   const r = await app.retriever.buildVectorIndex(app.qdrant, app.router, {
-    collection: app.config.services.qdrant.collection ?? 'mentor_guide', manifestPath: join(app.home, 'index.json'), model, ...(values.force ? { force: true } : {}),
+    collection: app.qdrant.collection, manifestPath: join(app.home, 'index', `${app.courseId ?? '_'}.json`), model, ...(values.force ? { force: true } : {}),
     onProgress: (d, t) => { if (process.stdout.isTTY) process.stdout.write(`\r  ${d}/${t}`); },
   });
   if (process.stdout.isTTY) out();
   out(r.skipped ? green('Індекс актуальний: перебудова не потрібна (--force, щоб примусити)') : green(`Готово: ${r.indexed} фрагментів, розмірність ${r.dim}`));
   return 0;
+}
+
+/* ───────── course ───────── */
+
+function cmdCourse(args: string[]): number {
+  const [sub, arg] = args;
+  const lib = new CourseLibrary(join(mentorHome(), 'courses'));
+  if (sub === 'list' || sub === undefined) {
+    const list = lib.list();
+    if (!list.length) { out('Курсів немає. Імпортуйте: mentor course import <файл.json|тека>'); return 0; }
+    for (const k of list) out(`${k.active ? green('●') : ' '} ${bold(k.id)}  ${k.title} ${dim(`(${k.lessons} уроків)`)}`);
+    return 0;
+  }
+  if (sub === 'import' && arg) {
+    const r = lib.import(CourseLibrary.readSource(arg));
+    out(green(`${r.replaced ? 'Оновлено' : 'Імпортовано'} курс «${r.course.title}» (${r.id}): ${r.lessons} уроків`) + (lib.activeId() === r.id ? '' : dim(`  · зробити активним: mentor course use ${r.id}`)));
+    return 0;
+  }
+  if (sub === 'use' && arg) { lib.setActive(arg); out(green(`Активний курс: ${arg}`)); return 0; }
+  if (sub === 'rm' && arg) { lib.remove(arg); out(green(`Курс ${arg} видалено`) + dim(' (прогрес і власні візуали лишаються в каталозі даних)')); return 0; }
+  err('Використання: mentor course list | course import <файл.json|тека> | course use <id> | course rm <id>');
+  return 2;
 }
 
 /* ───────── chat ───────── */
@@ -238,6 +265,7 @@ function parseGoalArg(v: string, app: App): StartGoal {
 async function cmdChat(args: string[]): Promise<number> {
   const { values } = parseArgs({ args, options: { goal: { type: 'string' }, 'skip-probe': { type: 'boolean' } } });
   const app = new App();
+  if (!app.hasCourse) throw new MentorError('config', 'Курс не імпортовано: mentor course import <файл> (формат: docs/course-format.md)');
   const rl = createInterface({ input: process.stdin, terminal: !!process.stdin.isTTY });
   // рядки з каналу (pipe) надходять пачкою: читаємо через ітератор, щоб жоден не загубився
   const lines = rl[Symbol.asyncIterator]();
@@ -295,7 +323,7 @@ function printSummary(s: { lessons: { title: string; before: number; after: numb
 
 async function readTurn(cur: StepResult, ask: (p: string) => Promise<string>): Promise<Input | 'quit' | 'ask'> {
   const t = cur.turn;
-  const common = ' (q — вийти, ? — питання до посібника)';
+  const common = ' (q — вийти, ? — питання до курсу)';
   const meta = async (a: string): Promise<'quit' | 'ask' | undefined> => (a === 'q' ? 'quit' : a === '?' ? 'ask' : undefined);
   switch (t.type) {
     case 'probe': case 'check': case 'review': {

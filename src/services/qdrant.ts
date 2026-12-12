@@ -7,7 +7,7 @@ export interface QdrantHit { id: number; score: number; payload: Record<string, 
 
 /** Мінімальний REST-клієнт Qdrant: колекція, upsert, пошук. */
 export class QdrantClient {
-  constructor(private readonly url: string, private readonly collection: string, private readonly apiKey?: string, private readonly timeoutMs = 30_000) {}
+  constructor(private readonly url: string, readonly collection: string, private readonly apiKey?: string, private readonly timeoutMs = 30_000) {}
 
   private headers(): Record<string, string> {
     const h: Record<string, string> = { 'content-type': 'application/json' };

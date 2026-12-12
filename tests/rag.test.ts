@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadGuide, closure } from '../src/content/guide.js';
+import { closure } from '../src/content/guide.js';
+import { loadFixture } from './helpers/fixture.js';
 import { tokenize, stem, Bm25Index } from '../src/services/bm25.js';
 import { Retriever } from '../src/services/retriever.js';
 import { QdrantClient } from '../src/services/qdrant.js';
@@ -11,7 +12,7 @@ import { WhisperClient } from '../src/services/whisper.js';
 import { startMock, json } from './helpers/mock-server.js';
 import { MentorError } from '../src/util/errors.js';
 
-const guide = loadGuide();
+const guide = loadFixture();
 
 test('Контент: цілісність (40 уроків, 40 питань, граф без циклів, картки посилаються на існуючі уроки)', () => {
   assert.equal(guide.lessons.length, 40); assert.equal(guide.quiz.length, 40);

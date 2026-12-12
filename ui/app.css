@@ -170,3 +170,13 @@ details.ask>summary{cursor:pointer;font-weight:600;padding:.4rem 0}
 .vz-preview .vz{margin-top:0}
 @media (max-width:820px){.vz-editor{grid-template-columns:1fr}.vz-3dgrid{grid-template-columns:1fr}.vz-parts{flex-direction:row;flex-wrap:wrap;max-height:none}.vz-canvas{height:300px}}
 @media (prefers-reduced-motion:reduce){.vz-node.enter{animation:none}.vz-box{transition:none}}
+
+/* courses */
+.course-btn{border:0;background:none;padding:4px 8px;min-height:0;color:var(--muted);font-size:14px;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.course-btn:hover{color:var(--ink);background:var(--soft,rgba(0,0,0,.04))}
+.course-btn[aria-current=page]{color:var(--ink);font-weight:600}
+button.danger{background:#b42318;border-color:#b42318;color:#fff}
+button.danger:hover{background:#912018}
+.visually-hidden{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+.course-desc{margin:4px 0 0}
+.error.pre{white-space:pre-line}

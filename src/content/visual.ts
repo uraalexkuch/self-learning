@@ -298,6 +298,15 @@ const legacyPairs = (s: string | undefined): Pair[] => words(s).map((w) => w.spl
  * Steps map 1:1 to lesson steps, so lesson beats and diagram steps stay in sync.
  */
 export function diagramFromLesson(lesson: Lesson): Diagram | undefined {
+  // Imported courses are untrusted: a malformed legacy diagram is dropped, never rendered.
+  let raw: Diagram | undefined;
+  try { raw = rawDiagramFromLesson(lesson); } catch { return undefined; }
+  if (!raw) return undefined;
+  const v = validateVisual(raw).value;
+  return v && v.kind === 'diagram' ? v : undefined;
+}
+
+function rawDiagramFromLesson(lesson: Lesson): Diagram | undefined {
   const l = lesson as unknown as LegacyDiagram & { id: string; t: string };
   if (!l.N || !Object.keys(l.N).length) return undefined;
   const nodes: Record<string, DiagramNode> = {};

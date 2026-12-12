@@ -10,13 +10,14 @@ const MAX_USER_VISUALS = 20;
 
 /**
  * Three layers per lesson: the diagram derived from the lesson itself, visuals shipped
- * with the course (`content/visuals/<lessonId>.json`) and the author's own visuals
- * (`<home>/visuals/<lessonId>.json`). A user visual with the same id replaces a shipped one.
+ * with the course (`<course>/visuals/<lessonId>.json`) and the author's own visuals
+ * (`<home>/visuals/<courseId>/<lessonId>.json`). A user visual with the same id replaces a shipped one.
  */
 export class VisualLibrary {
   private readonly content = new Map<string, Visual[]>();
 
-  constructor(private readonly guide: Guide, contentDir: string, private readonly userDir: string) {
+  constructor(private readonly guide: Guide, contentDir: string | undefined, private readonly userDir: string) {
+    if (!contentDir) return;
     const dir = join(contentDir, 'visuals');
     if (!existsSync(dir)) return;
     const errors: string[] = [];

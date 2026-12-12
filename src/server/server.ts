@@ -16,6 +16,7 @@ export const uiDir = join(here, '..', '..', 'ui');
 
 const JSON_LIMIT = 256 * 1024;
 const AUDIO_LIMIT = 25 * 1024 * 1024;
+const COURSE_LIMIT = 20 * 1024 * 1024;
 const SESSION_RE = /^[a-z0-9-]{6,64}$/;
 
 export interface ServeOptions { host?: string; port?: number; /** додаткові дозволені значення заголовка Host (без порту) */ allowHosts?: string[] }
@@ -83,10 +84,10 @@ export function createMentorServer(app: App, o: ServeOptions = {}): Server {
     return Buffer.concat(chunks);
   }
 
-  async function jsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  async function jsonBody(req: IncomingMessage, limit = JSON_LIMIT): Promise<Record<string, unknown>> {
     const ct = (req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
     if (ct !== 'application/json') throw new HttpError(415, 'unsupported_media', 'Потрібен Content-Type: application/json');
-    const raw = await body(req, JSON_LIMIT);
+    const raw = await body(req, limit);
     if (raw.length === 0) return {};
     let j: unknown;
     try { j = JSON.parse(raw.toString('utf8')); } catch { throw new HttpError(400, 'bad_request', 'Некоректний JSON'); }
@@ -187,6 +188,7 @@ export function createMentorServer(app: App, o: ServeOptions = {}): Server {
     if (method === 'GET') {
       if (path === '/api/status') return sendJson(res, 200, app.status());
       if (path === '/api/guide') return sendJson(res, 200, app.guideIndex());
+      if (path === '/api/courses') return sendJson(res, 200, { courses: app.listCourses(), active: app.courseId });
       if (path === '/api/progress') return sendJson(res, 200, app.tutor.progress());
       if (path === '/api/sessions') return sendJson(res, 200, { sessions: app.store.listSessions().sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 30) });
       if (path === '/api/visuals/templates') return sendJson(res, 200, { diagram: diagramTemplate, model3d: modelTemplate });
@@ -201,7 +203,17 @@ export function createMentorServer(app: App, o: ServeOptions = {}): Server {
 
     if (method !== 'POST') throw new HttpError(405, 'method_not_allowed', 'Метод не підтримується');
 
+    if (path === '/api/courses') {
+      const r = app.importCourse(await jsonBody(req, COURSE_LIMIT));
+      return sendJson(res, 200, { ...r, courses: app.listCourses(), active: app.courseId });
+    }
+    if ((m = path.match(/^\/api\/courses\/([a-z0-9-]{1,40})\/(select|remove)$/))) {
+      await body(req, 1024);
+      if (m[2] === 'select') app.selectCourse(m[1]!); else app.removeCourse(m[1]!);
+      return sendJson(res, 200, { courses: app.listCourses(), active: app.courseId });
+    }
     if (path === '/api/session') {
+      if (!app.hasCourse) throw new HttpError(409, 'no_course', 'Курс не імпортовано: додайте курс, щоб почати навчання');
       const j = await jsonBody(req);
       const goal = parseGoal(j['goal']);
       return sendJson(res, 200, await app.tutor.start(goal, { skipProbe: j['skipProbe'] === true }));

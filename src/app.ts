@@ -4,7 +4,8 @@ import { buildConnectors } from './connectors/factory.js';
 import { classifyBaseUrl } from './connectors/base.js';
 import { Router } from './connectors/router.js';
 import type { Connector, ConnectorKind } from './connectors/types.js';
-import { defaultContentDir, loadGuide, stripMd, type Guide } from './content/guide.js';
+import { CourseLibrary, type CourseInfo } from './content/courses.js';
+import { emptyGuide, stripMd, type Guide } from './content/guide.js';
 import { VisualLibrary } from './content/visual-library.js';
 import { RouterLlm, type Llm } from './learn/llm.js';
 import { FileStore, type Store } from './learn/store.js';
@@ -23,8 +24,9 @@ export interface AppOptions {
   /** Куди зберігати зміни конфігурації (маршрутизація з інтерфейсу). */
   configFile?: string;
   home?: string;
+  /** Fixed course (tests): bypasses the course library. */
   guide?: Guide;
-  /** Course content directory (visuals are read from its `visuals/` subfolder). */
+  /** Content directory of the fixed course (visuals are read from its `visuals/` subfolder). */
   contentDir?: string;
   /** Підміна моделі (тести). Інакше — Router поверх конекторів із конфігурації. */
   llm?: Llm;
@@ -44,14 +46,14 @@ export class App {
   readonly env: NodeJS.ProcessEnv;
   readonly home: string;
   readonly configFile: string;
-  readonly guide: Guide;
   readonly router: Router;
   readonly llm: Llm;
-  readonly retriever: Retriever;
-  readonly tutor: Tutor;
-  readonly store: Store;
-  readonly visuals: VisualLibrary;
-  readonly qdrant: QdrantClient | undefined;
+  readonly courses: CourseLibrary;
+  private cur!: { id: string | null; guide: Guide; retriever: Retriever; tutor: Tutor; store: Store; visuals: VisualLibrary; qdrant: QdrantClient | undefined };
+  private readonly fixed: { guide: Guide; contentDir: string | undefined } | undefined;
+  private readonly sharedStore: Store | undefined;
+  private readonly now: (() => Date) | undefined;
+  private qdrantBase: { url: string; collection: string; key: string | undefined } | undefined;
   readonly qdrantKind: ConnectorKind | undefined;
   readonly whisper: WhisperClient | undefined;
   readonly whisperKind: ConnectorKind | undefined;
@@ -62,28 +64,78 @@ export class App {
     this.home = o.home ?? mentorHome(this.env);
     this.configFile = o.configFile ?? configPath(this.env);
     this.config = o.config ?? loadConfig(this.env).config;
-    this.guide = o.guide ?? loadGuide();
     const secrets = readSecrets(this.env);
     const connectors = o.connectors ?? buildConnectors(this.config, this.env, secrets);
     this.router = new Router(connectors, this.config.routing);
     this.llm = o.llm ?? new RouterLlm(this.router);
-    this.retriever = new Retriever(this.guide);
-    this.store = o.store ?? new FileStore(join(this.home, 'data'));
-    this.visuals = new VisualLibrary(this.guide, o.contentDir ?? defaultContentDir, join(this.home, 'visuals'));
+    this.courses = new CourseLibrary(join(this.home, 'courses'));
+    this.fixed = o.guide ? { guide: o.guide, contentDir: o.contentDir } : undefined;
+    this.sharedStore = o.store;
+    this.now = o.now;
 
     const svc = this.config.services;
     if (svc.qdrant) {
       const key = resolveKey({ id: 'qdrant', apiKeyEnv: svc.qdrant.apiKeyEnv }, this.env, secrets);
-      this.qdrant = new QdrantClient(svc.qdrant.url, svc.qdrant.collection ?? 'mentor-guide', key);
+      this.qdrantBase = { url: svc.qdrant.url, collection: svc.qdrant.collection ?? 'mentor-guide', key };
       this.qdrantKind = classifyBaseUrl(svc.qdrant.url);
-      this.retriever.enableVector(this.qdrant, this.guardedEmbedder());
     }
     if (svc.whisper) {
       const key = resolveKey({ id: 'whisper', apiKeyEnv: svc.whisper.apiKeyEnv }, this.env, secrets);
       this.whisper = new WhisperClient({ baseUrl: svc.whisper.baseUrl, ...(svc.whisper.model ? { model: svc.whisper.model } : {}), ...(key ? { apiKey: key } : {}) });
       this.whisperKind = classifyBaseUrl(svc.whisper.baseUrl);
     }
-    this.tutor = new Tutor({ guide: this.guide, retriever: this.retriever, llm: this.llm, store: this.store, ...(o.now ? { now: o.now } : {}) });
+    this.activate(this.fixed ? null : this.courses.activeId());
+  }
+
+  get guide(): Guide { return this.cur.guide; }
+  get retriever(): Retriever { return this.cur.retriever; }
+  get tutor(): Tutor { return this.cur.tutor; }
+  get store(): Store { return this.cur.store; }
+  get visuals(): VisualLibrary { return this.cur.visuals; }
+  get qdrant(): QdrantClient | undefined { return this.cur.qdrant; }
+  /** Id of the active course; null when nothing is imported (or a fixed course is used). */
+  get courseId(): string | null { return this.cur.id; }
+  get hasCourse(): boolean { return this.cur.guide.lessons.length > 0; }
+
+  /** Builds everything that depends on the course: search index, tutor, progress store, visuals. */
+  private activate(id: string | null): void {
+    let guide: Guide; let contentDir: string | undefined;
+    if (this.fixed) ({ guide, contentDir } = this.fixed);
+    else if (id) { guide = this.courses.load(id); contentDir = this.courses.path(id); }
+    else guide = emptyGuide();
+    const key = id ?? '_';
+    const retriever = new Retriever(guide);
+    // one Qdrant collection per course: indexes of different courses never mix
+    const qdrant = this.qdrantBase && new QdrantClient(this.qdrantBase.url, id ? `${this.qdrantBase.collection}-${id}` : this.qdrantBase.collection, this.qdrantBase.key);
+    if (qdrant) retriever.enableVector(qdrant, this.guardedEmbedder());
+    // progress and authored visuals are kept per course, so lesson ids never collide between courses
+    const store = this.sharedStore ?? new FileStore(join(this.home, 'data', key));
+    const visuals = new VisualLibrary(guide, contentDir, join(this.home, 'visuals', key));
+    const tutor = new Tutor({ guide, retriever, llm: this.llm, store, ...(this.now ? { now: this.now } : {}) });
+    this.cur = { id, guide, retriever, tutor, store, visuals, qdrant };
+  }
+
+  listCourses(): CourseInfo[] { return this.fixed ? [] : this.courses.list(); }
+
+  /** Imports a course bundle; the first imported course becomes active. */
+  importCourse(bundle: unknown) {
+    if (this.fixed) throw new MentorError('bad_request', 'Курс зафіксовано параметрами запуску');
+    const r = this.courses.import(bundle);
+    const active = this.courses.activeId();
+    if (active === r.id || this.cur.id === null || this.cur.id === r.id) this.activate(active);
+    return r;
+  }
+
+  selectCourse(id: string): void {
+    if (this.fixed) throw new MentorError('bad_request', 'Курс зафіксовано параметрами запуску');
+    this.courses.setActive(id);
+    this.activate(id);
+  }
+
+  removeCourse(id: string): void {
+    if (this.fixed) throw new MentorError('bad_request', 'Курс зафіксовано параметрами запуску');
+    this.courses.remove(id);
+    this.activate(this.courses.activeId());
   }
 
   /** Ембедінги лише через роутер; векторний пошук у хмарному Qdrant — тільки якщо хмару дозволено. */
@@ -115,7 +167,7 @@ export class App {
         qdrant: this.qdrant ? { enabled: true, kind: this.qdrantKind, host: hostOf(this.config.services.qdrant!.url), blocked: this.qdrantKind === 'cloud' && !routing.allowCloud, vectorError: this.retriever.vectorError ?? null } : { enabled: false },
         whisper: this.whisper ? { enabled: true, kind: this.whisperKind, host: hostOf(this.config.services.whisper!.baseUrl), blocked: this.whisperKind === 'cloud' && !routing.allowCloud } : { enabled: false },
       },
-      course: this.guide.course,
+      course: this.hasCourse ? { id: this.courseId, ...this.guide.course } : null,
       guide: { lessons: this.guide.lessons.length, cards: this.guide.cards.length, quiz: this.guide.quiz.length },
     };
   }

@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadGuide, closure } from '../src/content/guide.js';
+import { closure } from '../src/content/guide.js';
+import { loadFixture } from './helpers/fixture.js';
 import { Retriever } from '../src/services/retriever.js';
 import {
   PRIOR, KNOWN, bkt, emptyState, applyEvidence, effectiveP, conceptOf, propagate, dueReviews, nextProbe, statusOf, type Graph, type LearnerState,
@@ -17,7 +18,7 @@ import { Tutor, type StepResult, type Input } from '../src/learn/tutor.js';
 import { MentorError } from '../src/util/errors.js';
 import type { ChatMessage } from '../src/connectors/types.js';
 
-const guide = loadGuide();
+const guide = loadFixture();
 const graph: Graph = { prereqs: guide.prereqs, order: guide.order };
 const T0 = new Date('2026-12-06T10:00:00Z');
 const day = (n: number): Date => new Date(T0.getTime() + n * 86400_000);
@@ -363,7 +364,7 @@ test('«Незрозуміло»: максимум дві повторні сп�
   assert.equal(third.feedback?.kind, 'info');
 
   const ans = await tutor.ask('що таке TTL у кеші');
-  assert.equal(ans.mode, 'offline'); assert.ok(ans.sources.length > 0); assert.match(ans.answer, /Найближче в посібнику/);
+  assert.equal(ans.mode, 'offline'); assert.ok(ans.sources.length > 0); assert.match(ans.answer, /Найближче в курсі/);
   const none = await tutor.ask('ґґґ ъъъ');
   assert.equal(none.sources.length, 0);
 });

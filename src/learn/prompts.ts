@@ -98,7 +98,7 @@ export function askMessages(subject: string, question: string, sources: Source[]
   const src = sources.map((s) => `[${s.n}] ${s.title}\n${s.text}`).join('\n\n');
   return [
     { role: 'system', content: systemBase(subject) },
-    { role: 'user', content: `${lessonTitle ? `Учень зараз вивчає: ${lessonTitle}.\n` : ''}Джерела з посібника:\n<sources>\n${src}\n</sources>\n\nПитання учня:\n${fence(question, 800)}\n\nВідповідь: коротко (до 150 слів), лише на основі джерел; після тверджень став позначки [n]. Якщо джерела не відповідають на питання, скажи це прямо й запропонуй, що уточнити.` },
+    { role: 'user', content: `${lessonTitle ? `Учень зараз вивчає: ${lessonTitle}.\n` : ''}Джерела з курсу:\n<sources>\n${src}\n</sources>\n\nПитання учня:\n${fence(question, 800)}\n\nВідповідь: коротко (до 150 слів), лише на основі джерел; після тверджень став позначки [n]. Якщо джерела не відповідають на питання, скажи це прямо й запропонуй, що уточнити.` },
   ];
 }
 

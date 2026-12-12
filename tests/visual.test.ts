@@ -4,7 +4,8 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import vm from 'node:vm';
-import { defaultContentDir, loadGuide } from '../src/content/guide.js';
+import { loadGuide } from '../src/content/guide.js';
+import { FIXTURE_DIR, UI_DIR, loadFixture } from './helpers/fixture.js';
 import { diagramFromLesson, validateVisual, type Diagram, type Model3d } from '../src/content/visual.js';
 import { diagramTemplate, modelTemplate } from '../src/content/visual-examples.js';
 import { VisualLibrary } from '../src/content/visual-library.js';
@@ -16,14 +17,14 @@ import { Tutor } from '../src/learn/tutor.js';
 import type { Llm } from '../src/learn/llm.js';
 import { MentorError } from '../src/util/errors.js';
 
-const guide = loadGuide();
+const guide = loadFixture();
 const tmp = () => mkdtempSync(join(tmpdir(), 'mentor-vz-'));
 
 /** Loads the browser module ui/visual.js in a sandbox and returns its pure API. */
 function uiVisuals(): any {
   const ctx: any = {};
   vm.createContext(ctx);
-  vm.runInContext(readFileSync(join(defaultContentDir, '..', 'ui', 'visual.js'), 'utf8'), ctx);
+  vm.runInContext(readFileSync(join(UI_DIR, 'visual.js'), 'utf8'), ctx);
   return ctx.Visuals;
 }
 
@@ -65,11 +66,11 @@ test('Схеми уроків: усі 40 уроків конвертуються
 });
 
 test('Курс: назва й предмет з course.json; системна підказка не прив’язана до теми', () => {
-  assert.equal(guide.course.title, 'Системний дизайн');
+  assert.equal(guide.course.title, 'Великий тестовий курс');
   assert.match(systemBase('біологія'), /курсу «біологія»/);
   assert.ok(!/системн/i.test(systemBase('історія України')));
   const dir = tmp();
-  for (const f of ['guide.json', 'graph.json']) cpSync(join(defaultContentDir, f), join(dir, f));
+  for (const f of ['guide.json', 'graph.json']) cpSync(join(FIXTURE_DIR, f), join(dir, f));
   writeFileSync(join(dir, 'course.json'), JSON.stringify({ title: 'Анатомія', subject: 'анатомія людини' }));
   assert.equal(loadGuide(dir).course.subject, 'анатомія людини');
   writeFileSync(join(dir, 'course.json'), JSON.stringify({ title: '' }));
@@ -82,7 +83,7 @@ test('Курс: назва й предмет з course.json; системна п
 
 test('VisualLibrary: шари урок / курс / автор; збереження з перевіркою; авторський з тим самим id замінює вбудований', () => {
   const home = tmp();
-  const lib = new VisualLibrary(guide, defaultContentDir, join(home, 'visuals'));
+  const lib = new VisualLibrary(guide, FIXTURE_DIR, join(home, 'visuals'));
   const base = lib.list('redundancy');
   assert.deepEqual(base.map((x) => x.source), ['lesson', 'content']);
   assert.equal(base[1]!.visual.kind, 'model3d');

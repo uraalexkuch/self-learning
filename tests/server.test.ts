@@ -12,6 +12,7 @@ import { MentorError } from '../src/util/errors.js';
 import { FakeConnector, type Script } from './helpers/fake-connector.js';
 import { startMock, json } from './helpers/mock-server.js';
 import type { Connector } from '../src/connectors/types.js';
+import { FIXTURE_DIR, loadFixture } from './helpers/fixture.js';
 
 /** Сценарій підробленої моделі: розрізняє запити за текстом. Пояснення віддає двома шматками. */
 const smart: Script = (req) => {
@@ -36,7 +37,7 @@ async function setup(o: { local?: Script; cloud?: Script; allowCloud?: boolean; 
   const local = new FakeConnector('ollama', 'local', o.local ?? smart);
   const cloud = new FakeConnector('cloudx', 'cloud', o.cloud ?? smart, false, 'cloudx', 'https://api.example.com/v1');
   const connectors = new Map<string, Connector>([['ollama', local], ['cloudx', cloud]]);
-  const app = new App({ config, configFile: cfgFile, home: dir, connectors, store: new MemoryStore(), env: {} });
+  const app = new App({ config, configFile: cfgFile, home: dir, connectors, store: new MemoryStore(), env: {}, guide: loadFixture(), contentDir: FIXTURE_DIR });
   const server = createMentorServer(app);
   const addr = await listen(server, '127.0.0.1', 0);
   return { app, server, base: `http://127.0.0.1:${addr.port}`, port: addr.port, local, cloud, dir, cfgFile, close: () => new Promise<void>((r) => { server.closeAllConnections(); server.close(() => r()); }) };
@@ -205,7 +206,7 @@ test('Питання до посібника: потік SSE з джерелам
     assert.ok(ev.some((e) => e.event === 'delta'));
     await post(c, '/api/routing', { strong: [], cheap: [], embed: [] });
     const off = await (await post(c, '/api/ask', { question: 'що таке TTL у кеші' })).json() as any;
-    assert.equal(off.mode, 'offline'); assert.match(off.answer, /Найближче в посібнику/);
+    assert.equal(off.mode, 'offline'); assert.match(off.answer, /Найближче в курсі/);
     const errEv = await readSse(await post(c, '/api/ask?stream=1', { question: 'ґґґ ъъъ' }));
     assert.equal(errEv.find((e) => e.event === 'result')!.data.sources.length, 0);
   } finally { await c.close(); }
@@ -259,7 +260,7 @@ test('Візуали: API списку, шаблонів, перевірки, з
     assert.equal(js.status, 200); assert.equal(js.headers.get('content-type'), 'text/javascript; charset=utf-8');
     assert.match(await (await fetch(c.base + '/')).text(), /<script src="\/visual\.js" defer><\/script>/);
     const st = await (await fetch(c.base + '/api/status')).json() as any;
-    assert.equal(st.course.title, 'Системний дизайн');
+    assert.equal(st.course.title, 'Великий тестовий курс');
     const gi = await (await fetch(c.base + '/api/guide')).json() as any;
     assert.equal(gi.visuals['redundancy'], 1);
 
@@ -277,7 +278,7 @@ test('Візуали: API списку, шаблонів, перевірки, з
     const saved = await post(c, '/api/visuals/caching', { visuals: [tpl.diagram] });
     assert.equal(saved.status, 200);
     assert.deepEqual(((await saved.json()) as any).visuals.map((x: any) => x.source), ['lesson', 'user']);
-    assert.ok(readFileSync(join(c.dir, 'visuals', 'caching.json'), 'utf8').includes('water-cycle'));
+    assert.ok(readFileSync(join(c.dir, 'visuals', '_', 'caching.json'), 'utf8').includes('water-cycle'));
     const rejected = await post(c, '/api/visuals/caching', { visuals: [{ kind: 'model3d', id: 'x' }] });
     assert.equal(rejected.status, 400);
 

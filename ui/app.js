@@ -1,7 +1,7 @@
 'use strict';
 /* Наставник: клієнт без залежностей. Увесь текст моделі виводиться через textContent (без innerHTML). */
 
-const state = { status: null, guide: null, progress: null, sessions: [], session: null, feedback: null, notice: null, error: null, busy: false, live: null, tab: 'path', skipProbe: false, askOpen: false, ask: { busy: false, answer: null, sources: [], live: null, error: null, q: '' }, drafts: {}, page: null, visualCache: {}, vz: { lessonId: '', list: [], json: '', errors: [], busy: false, genPrompt: '', genKind: 'diagram', genError: '', message: '' } };
+const state = { status: null, guide: null, progress: null, sessions: [], session: null, feedback: null, notice: null, error: null, busy: false, live: null, tab: 'path', skipProbe: false, askOpen: false, ask: { busy: false, answer: null, sources: [], live: null, error: null, q: '' }, drafts: {}, page: null, visualCache: {}, courses: { list: [], active: null, busy: false, message: '', error: '', confirm: '' }, vz: { lessonId: '', list: [], json: '', errors: [], busy: false, genPrompt: '', genKind: 'diagram', genError: '', message: '' } };
 
 /* ───────── утиліти ───────── */
 
@@ -91,11 +91,19 @@ async function refreshStatus() { try { state.status = await api('GET', '/api/sta
 async function refreshProgress() { try { state.progress = await api('GET', '/api/progress'); } catch { /* не критично */ } }
 async function refreshSessions() { try { state.sessions = (await api('GET', '/api/sessions')).sessions; } catch { /* не критично */ } }
 
+/** (Re)loads everything that depends on the active course. */
+async function loadCourseData() {
+  const [status, guide, progress, courses] = await Promise.all([api('GET', '/api/status'), api('GET', '/api/guide'), api('GET', '/api/progress'), api('GET', '/api/courses')]);
+  Object.assign(state, { status, guide, progress });
+  state.courses.list = courses.courses; state.courses.active = courses.active;
+  state.visualCache = {}; state.vz.lessonId = ''; state.vz.list = []; state.vz.json = '';
+  document.title = status.course ? `Наставник · ${status.course.title}` : 'Наставник';
+  await refreshSessions();
+}
+
 async function init() {
   try {
-    [state.status, state.guide, state.progress] = await Promise.all([api('GET', '/api/status'), api('GET', '/api/guide'), api('GET', '/api/progress')]);
-    if (state.status && state.status.course) document.title = `Наставник · ${state.status.course.title}`;
-    await refreshSessions();
+    await loadCourseData();
     const saved = sessionStorageGet('mentor.session');
     if (saved) { try { applyResult(await api('GET', '/api/session/' + saved), true); } catch { sessionStorageSet('mentor.session', ''); } }
   } catch (e) { state.error = e.message; }
@@ -148,11 +156,11 @@ function renderTop() {
   const s = state.status;
   const top = document.getElementById('top'); top.replaceChildren(...[
     h('button', { class: 'brand', onclick: () => leave(), 'aria-label': 'На головну' }, h('img', { src: '/favicon.svg', alt: '' }), 'Наставник'),
-    s && s.course && h('span', { class: 'muted small' }, s.course.title),
+    s && h('button', { class: 'course-btn', onclick: openCourses, 'aria-current': state.page === 'courses' ? 'page' : null, title: 'Курси: вибір, імпорт, видалення' }, s.course ? s.course.title : 'Курс не додано', h('span', { 'aria-hidden': 'true' }, ' ▾')),
     h('span', { class: 'spacer' }),
     s && h('span', { class: 'pill ' + (s.mode === 'model' ? 'model' : 'offline'), title: s.mode === 'model' ? 'Пояснення й оцінювання виконує модель' : 'Модель не підключена: матеріал уроків, оцінка за збігом понять' }, s.mode === 'model' ? '● модель підключена' : '○ без моделі'),
     s && h('span', { class: 'pill ' + (s.allowCloud ? 'cloud' : 'local'), title: s.allowCloud ? 'Дані навчання можуть надсилатись у хмарні API' : 'Дані не залишають ваш комп’ютер' }, s.allowCloud ? 'хмара дозволена' : 'приватно'),
-    h('button', { onclick: () => openVisuals(), 'aria-current': state.page === 'visuals' ? 'page' : null }, 'Візуали'),
+    s && s.course ? h('button', { onclick: () => openVisuals(), 'aria-current': state.page === 'visuals' ? 'page' : null }, 'Візуали') : null,
     h('button', { onclick: openSettings }, 'Підключення'),
   ].filter(Boolean));
 }
@@ -216,8 +224,9 @@ function textInput(key, placeholder, rows) {
 /* ───────── головний екран ───────── */
 
 function homeView() {
+  if (state.status && !state.status.course) return emptyView();
   const g = state.guide; const p = state.progress;
-  const known = p ? p.known : 0; const total = g ? g.lessons.length : 40;
+  const known = p ? p.known : 0; const total = g && g.lessons.length ? g.lessons.length : 1;
   const unfinished = state.sessions.filter((s) => s.phase !== 'done').slice(0, 3);
   const root = h('div', null,
     h('h1', null, 'Чого хочете навчитись?'),
@@ -233,7 +242,7 @@ function homeView() {
     ),
     tabsView(),
     h('label', { class: 'check small muted' }, h('input', { type: 'checkbox', checked: state.skipProbe, onchange: (e) => { state.skipProbe = e.target.checked; } }), 'Пропустити діагностику (я сам оціню, що вже знаю)'),
-    h('details', { class: 'ask', open: state.askOpen, ontoggle: (e) => { state.askOpen = e.target.open; } }, h('summary', null, 'Запитати про щось із посібника'), askView()),
+    h('details', { class: 'ask', open: state.askOpen, ontoggle: (e) => { state.askOpen = e.target.open; } }, h('summary', null, 'Запитати про щось із курсу'), askView()),
   );
   return root;
 }
@@ -355,11 +364,11 @@ function summaryView(sum) {
     h('div', { class: 'row', style: 'margin-top:1rem' }, h('button', { class: 'primary', 'data-autofocus': true, onclick: leave }, 'Обрати нову тему')));
 }
 
-/* ───────── запитання до посібника ───────── */
+/* ───────── запитання до курсу ───────── */
 
 function askView(lessonId) {
   const a = state.ask;
-  const input = h('input', { id: 'ask-q', type: 'text', value: a.q, placeholder: 'Запитайте своїми словами…', 'aria-label': 'Питання до посібника', maxLength: 1000, oninput: (e) => { a.q = e.target.value; } });
+  const input = h('input', { id: 'ask-q', type: 'text', value: a.q, placeholder: 'Запитайте своїми словами…', 'aria-label': 'Питання до курсу', maxLength: 1000, oninput: (e) => { a.q = e.target.value; } });
   const go = async () => {
     const q = input.value.trim(); if (!q || a.busy) return;
     a.busy = true; a.answer = null; a.sources = []; a.live = ''; a.error = null; render(true);
@@ -378,7 +387,7 @@ function askOut() {
   const a = state.ask;
   return h('div', null, a.busy && a.live === '' ? h('span', { class: 'spin' }) : null, a.live ? h('div', { class: 'live' }, md(a.live)) : null, a.answer ? md(a.answer) : null,
     a.error ? h('div', { class: 'notice' }, a.error) : null,
-    a.sources && a.sources.length && !a.busy ? h('div', null, h('div', { class: 'small muted' }, 'Джерела з посібника:'), a.sources.map((s) => h('div', { class: 'src' }, `[${s.n}] ${s.title}`))) : null);
+    a.sources && a.sources.length && !a.busy ? h('div', null, h('div', { class: 'small muted' }, 'Джерела з курсу:'), a.sources.map((s) => h('div', { class: 'src' }, `[${s.n}] ${s.title}`))) : null);
 }
 function paintAsk() { const el = document.getElementById('ask-out'); if (el) el.replaceChildren(askOut()); }
 
@@ -419,7 +428,7 @@ function renderSettings(dlg, ui) {
   dlg.replaceChildren(...[
     h('div', { class: 'row' }, h('h2', { id: 'settings-title', style: 'margin:0' }, 'Підключення моделей'), h('span', { class: 'spacer' }), h('button', { onclick: () => dlg.close() }, 'Закрити')),
     h('div', { class: 'card' }, h('label', { class: 'row', htmlFor: 'allow' }, allowBox, h('b', null, 'Дозволити надсилати дані навчання в хмарні API')),
-      h('p', { class: 'small muted', style: 'margin:.4rem 0 0' }, 'Вимкнено: відповіді, питання й уривки посібника ніколи не залишають ваш комп’ютер; хмарні конектори не використовуються й навіть не перевіряються. Ввімкнено: запити йдуть до конекторів у порядку списку; локальні й хмарні можна комбінувати (наприклад, локальна модель основна, хмарна запасна).')),
+      h('p', { class: 'small muted', style: 'margin:.4rem 0 0' }, 'Вимкнено: відповіді, питання й уривки курсу ніколи не залишають ваш комп’ютер; хмарні конектори не використовуються й навіть не перевіряються. Ввімкнено: запити йдуть до конекторів у порядку списку; локальні й хмарні можна комбінувати (наприклад, локальна модель основна, хмарна запасна).')),
     h('p', { class: 'small muted' }, 'Порядок у списку = пріоритет. Запасний конектор вмикається лише якщо попередній недоступний до початку відповіді; частину відповіді від однієї моделі з іншою не зшиваємо.'),
     rows,
     h('h3', null, 'Сервіси'), svc('Qdrant (векторний пошук)', s.services.qdrant, 'Додайте services.qdrant у config.json; без нього працює лексичний пошук.'), svc('Whisper (голос)', s.services.whisper, 'Додайте services.whisper у config.json.'),
@@ -584,11 +593,80 @@ function visualsPage() {
   return page;
 }
 
+/* ───────── курси ───────── */
+
+function openCourses() { state.page = 'courses'; state.courses.message = ''; state.courses.error = ''; state.courses.confirm = ''; render(); }
+
+function importPicker(label) {
+  const input = h('input', { type: 'file', accept: '.json,application/json', class: 'visually-hidden', id: 'course-file', tabIndex: -1, 'aria-hidden': 'true', onchange: (e) => { const f = e.target.files && e.target.files[0]; if (f) importCourseFile(f); e.target.value = ''; } });
+  return h('span', null, input, h('button', { class: 'primary', disabled: state.courses.busy, onclick: () => input.click() }, state.courses.busy ? 'Імпортую…' : label));
+}
+
+async function importCourseFile(file) {
+  const c = state.courses;
+  c.error = ''; c.message = '';
+  if (file.size > 20 * 1024 * 1024) { c.error = 'Файл завеликий: до 20 МБ.'; render(); return; }
+  let bundle;
+  try { bundle = JSON.parse(await file.text()); } catch (e) { c.error = `«${file.name}» не є коректним JSON: ${e.message}`; render(); return; }
+  c.busy = true; render();
+  try {
+    const r = await api('POST', '/api/courses', bundle);
+    await loadCourseData();
+    c.message = `${r.replaced ? 'Оновлено' : 'Імпортовано'} курс «${r.course.title}»: уроків ${r.lessons}.` + (r.id === state.courses.active ? '' : ' Щоб навчатися за ним, зробіть його активним.');
+  } catch (e) { c.error = 'Курс не імпортовано. ' + e.message; }
+  c.busy = false; render();
+}
+
+async function courseAction(id, action) {
+  const c = state.courses;
+  c.busy = true; c.error = ''; c.message = ''; render();
+  try {
+    await api('POST', `/api/courses/${encodeURIComponent(id)}/${action}`, {});
+    state.session = null; sessionStorageSet('mentor.session', '');
+    await loadCourseData();
+    c.message = action === 'select' ? 'Активний курс змінено.' : 'Курс видалено. Ваш прогрес у ньому лишився в каталозі даних.';
+  } catch (e) { c.error = e.message; }
+  c.busy = false; c.confirm = ''; render();
+}
+
+function formatHint() {
+  return h('p', { class: 'muted small' }, 'Курс імпортується одним JSON-файлом: опис курсу, уроки з кроками пояснення, питання, граф передумов і за бажанням візуали. Формат описано в docs/course-format.md, готовий приклад: docs/course-example.json.');
+}
+
+function emptyView() {
+  return h('div', null,
+    h('h1', null, 'Додайте курс, щоб почати'),
+    h('p', { class: 'muted' }, 'Наставник працює з будь-яким предметом: імпортуйте курс, і він з’ясує, що ви вже знаєте, складе план, пояснить, перевірить і дасть практичні задачі.'),
+    errorBox(),
+    state.courses.error ? h('div', { class: 'error pre', role: 'alert' }, state.courses.error) : null,
+    h('div', { class: 'card' }, importPicker('Імпортувати курс'), formatHint()));
+}
+
+function coursesPage() {
+  const c = state.courses;
+  const rows = c.list.map((k) => h('div', { class: 'vz-row' },
+    h('div', null, h('div', { class: 'vz-row-main' }, h('b', null, k.title), k.active ? h('span', { class: 'pill model' }, 'активний') : null, h('span', { class: 'muted small' }, `уроків: ${k.lessons} · ${k.id}`)),
+      k.description ? h('p', { class: 'muted small course-desc' }, k.description) : null),
+    h('div', { class: 'row' },
+      k.active ? null : h('button', { disabled: c.busy, onclick: () => courseAction(k.id, 'select') }, 'Зробити активним'),
+      c.confirm === k.id
+        ? [h('button', { class: 'danger', disabled: c.busy, onclick: () => courseAction(k.id, 'remove') }, 'Так, видалити курс'), h('button', { class: 'ghost', onclick: () => { c.confirm = ''; render(); } }, 'Скасувати')]
+        : h('button', { class: 'ghost', disabled: c.busy, onclick: () => { c.confirm = k.id; render(); } }, 'Видалити'))));
+  return h('div', null,
+    h('h1', null, 'Курси'),
+    h('p', { class: 'muted' }, 'Навчання йде за активним курсом. Прогрес і власні візуали зберігаються окремо для кожного курсу.'),
+    c.message ? h('div', { class: 'notice', role: 'status' }, c.message) : null,
+    c.error ? h('div', { class: 'error pre', role: 'alert' }, c.error) : null,
+    h('div', { class: 'card' }, c.list.length ? h('div', { class: 'vz-list' }, rows) : h('p', { class: 'muted small' }, 'Курсів ще немає.')),
+    h('div', { class: 'card' }, h('h2', { style: 'margin-top:0' }, 'Імпорт'), importPicker('Імпортувати курс із файлу'), formatHint()),
+    h('button', { class: 'link', onclick: leave }, '← Повернутися до навчання'));
+}
+
 function render(keepFocus) {
   renderTop();
   const main = document.getElementById('main');
   const active = keepFocus ? document.activeElement : null;
-  const view = state.page === 'visuals' ? visualsPage() : state.session ? sessionView() : homeView();
+  const view = state.page === 'courses' ? coursesPage() : state.page === 'visuals' ? visualsPage() : state.session ? sessionView() : homeView();
   main.replaceChildren(view);
   if (active && active.id && document.getElementById(active.id)) document.getElementById(active.id).focus();
 }

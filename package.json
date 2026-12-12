@@ -27,7 +27,8 @@
   "license": "MIT",
   "files": [
     "dist",
-    "content",
+    "docs/course-format.md",
+    "docs/course-example.json",
     "ui",
     "README.md",
     "LICENSE"

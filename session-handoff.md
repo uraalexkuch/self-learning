@@ -1,38 +1,30 @@
-# Передача сесії (Session Handoff)
-
-**Last Updated:** 2026-12-11
+# Session Handoff
 
 ## Objective
-Етап 0 плану універсальної платформи самонавчання: перенести «Наставника» в `apps/self-learning/` монорепо, не ламаючи монорепо ДЦЗ.
+Універсальний наставник без прив’язки до предмета: візуали до уроків (feat-006) і курси лише через імпорт (feat-007).
 
 ## Completed
-- Файли застосунку скопійовано з незакоміченої робочої копії main у `apps/self-learning/` (джерело в main не змінювалося)
-- Корінь монорепо лишився оригінальним: `package.json`/`README.md` монорепо + скрипти `install:learn`, `start:learn`, `verify:learn`
-- Додано кореневий `.gitattributes` (`*.sh text eol=lf`), видалено сміттєвий файл `$null`
-- Тести: перевірки прав `0600` і коду виходу після SIGINT виконуються лише не на Windows
+- feat-006: формат diagram/model3d, валідатор, SVG-плеєр схем синхронно з поясненням, WebGL-переглядач (обертання, розбирання, вибір деталі), сторінка «Візуали» (шаблони, живий перегляд, збереження, генерація моделлю)
+- feat-007: курс системного дизайну прибрано з застосунку (перенесено в tests/fixtures/large-course як тестові дані); CourseLibrary (імпорт, вибір, видалення), API /api/courses, CLI `mentor course`, UI: порожній стан, сторінка «Курси»; прогрес, візуали автора й колекція Qdrant окремо для кожного курсу; приклад docs/course-example.json і формат docs/course-format.md
 
 ## Verification Evidence
-- `bash ./init.sh` у `apps/self-learning` → exit 0: typecheck ok, `# tests 83 / # pass 83 / # fail 0`, build ok
-- `npm run verify:learn` з кореня → exit 0
-- `git check-ignore mentorship-api/.env` → ігнорується
+- `bash ./init.sh` → exit 0: typecheck ok, tests 100 / pass 100 / fail 0, build ok
+- `node dist/cli.js course import docs/course-example.json` → «Імпортовано курс «Кругообіг води» (water-cycle): 3 уроків»
+- Браузер: `npm run demo -- --empty` — порожній стан, відхилення некоректного й пошкодженого файлу, імпорт, перемикання, видалення з підтвердженням, 375px без горизонтального переповнення
 
 ## Files Changed
-- `apps/self-learning/**` (новий), `apps/self-learning/tests/cli.test.ts`, `apps/self-learning/tests/config.test.ts`
-- `package.json`, `README.md`, `.gitattributes`, `$null` (видалено), `docs/self-learning-platform-plan.md`
+src/content/{courses,guide,visual,visual-library}.ts, src/app.ts, src/cli.ts, src/server/server.ts, src/services/qdrant.ts, src/learn/{tutor,prompts}.ts, ui/{app.js,app.css}, scripts/{ui-demo,write-course-example}.ts, docs/{course-format.md,course-example.json,ARCHITECTURE.md}, tests/{courses,cli,server,app,learn,rag,visual}.test.ts, tests/helpers/fixture.ts, tests/fixtures/large-course/**; видалено scripts/export-guide.py
 
 ## Decisions
-- Платформа живе в `apps/self-learning/` (рішення власника 2026-12-11), без інтеграції з API менторства на цьому етапі
-- Код із LearnHarness (AGPL-3.0) не копіювати; провайдер Claude Code CLI свідомо не включено
-- Приватність за замовчуванням: хмара вмикається лише за наявності ключів у середовищі
+- Власник обрав «лише імпорт курсів»: генерації курсу моделлю немає
+- Великий курс лишився тестовими даними, бо на ньому тримаються тести планувальника й пошуку; застосунок його не завантажує
+- Прогрес і візуали автора зберігаються за id курсу (`data/<id>/`, `visuals/<id>/`); старий `data/learner.json` не мігрується (вбудованого курсу більше немає)
 
 ## Blockers
-- Робоча копія main (`D:\web_ptoject\mentor`) досі містить незакомічені файли «Наставника» в корені й переписані `package.json`/`README.md`/`.gitignore`; там `mentorship-api/.env` не ігнорується. Прибрати лише після злиття цієї гілки й за згодою власника
-- Живі провайдери (feat-005) не перевірені: немає ключів, Ollama, Qdrant, Whisper
+- Немає. feat-005 потребує ключів і сервісів власника
 
 ## Next Session Startup
-1. `cd apps/self-learning`; прочитати `CLAUDE.md`, `docs/ARCHITECTURE.md`
-2. `bash ./init.sh` (на Windows саме через bash) — має бути зеленим
-3. `feature_list.json` → наступний пункт
+`cd apps/self-learning`, `bash ./init.sh`, `npm run demo` (або `npm run demo -- --empty`)
 
 ## Recommended Next Step
-Етап 2: формат курсу `courses/<id>/course.json` + валідатор і конвертер поточного посібника (деталі в `../../docs/self-learning-platform-plan.md`, розділ 5).
+Злиття гілки в main і прибирання дубліката з кореня main за підтвердженням власника.

@@ -5,7 +5,10 @@ import { mkdtempSync, readFileSync, statSync, existsSync, writeFileSync } from '
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { FIXTURE_DIR } from './helpers/fixture.js';
+
 const CLI = join(import.meta.dirname, '..', 'src', 'cli.ts');
+const FIXTURE_ID = 'velykyi-testovyi-kurs';
 
 interface Run { code: number | null; out: string; err: string }
 function run(args: string[], o: { home: string; stdin?: string; env?: Record<string, string> }): Promise<Run> {
@@ -75,6 +78,9 @@ test('doctor: працює без запущених сервісів; при al
     connectors: [{ id: 'ollama', type: 'ollama', baseUrl: 'http://127.0.0.1:9' }, { id: 'oa', type: 'openai', baseUrl: 'https://api.openai.com/v1', apiKeyEnv: 'OPENAI_API_KEY' }],
     routing: { strong: ['ollama', 'oa'], allowCloud: false },
   }));
+  const empty = await run(['doctor'], { home: h });
+  assert.equal(empty.code, 0, empty.err + empty.out); assert.match(empty.out, /Курс не імпортовано/);
+  assert.equal((await run(['course', 'import', FIXTURE_DIR], { home: h })).code, 0);
   const r = await run(['doctor'], { home: h });
   assert.equal(r.code, 0, r.err + r.out);
   assert.match(r.out, /нуль трафіку в хмару/);
@@ -113,10 +119,29 @@ test('serve: справжній запуск, відповідає на /api/sta
 test('chat: сценарій із каналу проходить цикл без моделі до підсумку; закінчення введення не втрачає сесію', async () => {
   const h = home();
   writeFileSync(join(h, 'config.json'), JSON.stringify({ connectors: [{ id: 'ollama', type: 'ollama', baseUrl: 'http://127.0.0.1:9' }], routing: { strong: [], allowCloud: false } }));
+  const none = await run(['chat'], { home: h, stdin: '' });
+  assert.equal(none.code, 3); assert.match(none.err, /Курс не імпортовано/);
+  assert.equal((await run(['course', 'import', FIXTURE_DIR], { home: h })).code, 0);
   const r = await run(['chat', '--goal', 'lesson:caching', '--skip-probe'], { home: h, stdin: '1\n'.repeat(60) });
   assert.equal(r.code, 0, r.err + r.out);
   assert.match(r.out, /Підсумок/);
-  assert.ok(existsSync(join(h, 'data', 'learner.json')));
+  assert.ok(existsSync(join(h, 'data', FIXTURE_ID, 'learner.json')));
   const cut = await run(['chat', '--goal', 'lesson:caching', '--skip-probe'], { home: h, stdin: '\n\n' });
   assert.equal(cut.code, 0); assert.match(cut.out, /Сесію збережено/);
+});
+
+test('course: імпорт із теки й файлу, список, вибір активного, видалення', async () => {
+  const h = home();
+  assert.match((await run(['course', 'list'], { home: h })).out, /Курсів немає/);
+  const a = await run(['course', 'import', FIXTURE_DIR], { home: h });
+  assert.equal(a.code, 0, a.err); assert.match(a.out, new RegExp(`Імпортовано курс «Великий тестовий курс» \\(${FIXTURE_ID}\\): 40 уроків`));
+  const b = await run(['course', 'import', join(import.meta.dirname, '..', 'docs', 'course-example.json')], { home: h });
+  assert.equal(b.code, 0, b.err); assert.match(b.out, /mentor course use water-cycle/);
+  assert.match((await run(['course', 'list'], { home: h })).out, new RegExp(`● ${FIXTURE_ID}`));
+  assert.equal((await run(['course', 'use', 'water-cycle'], { home: h })).code, 0);
+  assert.match((await run(['course', 'list'], { home: h })).out, /● water-cycle/);
+  const bad = await run(['course', 'use', 'nope'], { home: h });
+  assert.equal(bad.code, 1); assert.match(bad.err, /Курс не знайдено/);
+  assert.equal((await run(['course', 'rm', 'water-cycle'], { home: h })).code, 0);
+  assert.match((await run(['course', 'list'], { home: h })).out, new RegExp(`● ${FIXTURE_ID}`));
 });

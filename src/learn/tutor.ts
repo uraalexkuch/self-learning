@@ -114,7 +114,7 @@ export class Tutor {
         s = await this.nextReview(s, learner, notices);
       } else {
         const lessons = await resolveGoal(this.g, this.r, goal).catch((e) => { throw new MentorError('bad_request', errMessage(e)); });
-        if (lessons.length === 0) throw new MentorError('bad_request', 'За цим запитом нічого не знайдено в посібнику. Спробуйте інші слова або оберіть урок зі списку.');
+        if (lessons.length === 0) throw new MentorError('bad_request', 'За цим запитом нічого не знайдено в курсі. Спробуйте інші слова або оберіть урок зі списку.');
         s.goalLessons = lessons;
         s.title = this.goalTitle(goal, lessons);
         const need = closure(this.g, lessons);
@@ -386,7 +386,7 @@ export class Tutor {
         if (r) item = { prompt: r.value.prompt, rubric: r.value.rubric, hints: r.value.hints, lessons, symptom: prob.symptom, reference: this.referenceOf(lessons) };
       } catch (e) {
         if (e instanceof MentorError && e.code === 'aborted') throw e;
-        notices.push(`Модель недоступна (${errMessage(e)}); задача складена з матеріалу посібника.`);
+        notices.push(`Модель недоступна (${errMessage(e)}); задача складена з матеріалу курсу.`);
         s.mode = 'offline';
       }
     }
@@ -551,7 +551,7 @@ export class Tutor {
   async ask(question: string, o: { lessonId?: string; onDelta?: Emit; signal?: AbortSignal } = {}): Promise<{ answer: string; sources: Source[]; mode: 'model' | 'offline'; notice?: string }> {
     const hits = await this.r.search(question, { k: 5, ...(o.lessonId ? { lessonId: o.lessonId } : {}), ...(o.signal ? { signal: o.signal } : {}) });
     const sources: Source[] = hits.map((h, i) => ({ n: i + 1, title: h.doc.title, lessonId: h.doc.lessonId, kind: h.doc.kind, text: h.doc.text.slice(0, 900) }));
-    if (sources.length === 0) return { answer: 'У посібнику немає матеріалу на це питання. Спробуйте переформулювати його іншими словами.', sources, mode: this.modelOn() ? 'model' : 'offline' };
+    if (sources.length === 0) return { answer: 'У курсі немає матеріалу на це питання. Спробуйте переформулювати його іншими словами.', sources, mode: this.modelOn() ? 'model' : 'offline' };
     if (this.modelOn()) {
       try {
         const res = await this.llm!.run('strong', askMessages(this.g.course.subject, question, sources, o.lessonId ? this.title(o.lessonId) : undefined), { ...(o.onDelta ? { onDelta: o.onDelta } : {}), maxTokens: 700, ...(o.signal ? { signal: o.signal } : {}) });
@@ -565,7 +565,7 @@ export class Tutor {
   }
 
   private excerptAnswer(sources: Source[]): string {
-    return 'Найближче в посібнику:\n\n' + sources.slice(0, 3).map((s) => `**[${s.n}] ${s.title}**\n${s.text.slice(0, 380)}${s.text.length > 380 ? '…' : ''}`).join('\n\n');
+    return 'Найближче в курсі:\n\n' + sources.slice(0, 3).map((s) => `**[${s.n}] ${s.title}**\n${s.text.slice(0, 380)}${s.text.length > 380 ? '…' : ''}`).join('\n\n');
   }
 
   progress(): { lessons: { id: string; title: string; ch: number; p: number; status: string; n: number; dueAt?: string; inferred: boolean }[]; known: number; due: number } {

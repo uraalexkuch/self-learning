@@ -359,7 +359,7 @@ test('Режим учня: розділи розробника прихован�
     const st = await (await fetch(c.base + '/api/status')).json() as any;
     assert.equal(st.admin, false);
     assert.equal(st.connectors, undefined, 'no connection details for a learner'); assert.equal(st.routing, undefined); assert.equal(st.services, undefined);
-    for (const [method, path] of [['POST', '/api/routing'], ['POST', '/api/connectors/ollama/test'], ['GET', '/api/visuals/templates'], ['POST', '/api/visuals/validate'], ['POST', '/api/visuals/generate'], ['POST', '/api/sources'],['POST', '/api/courses/build'], ['GET', '/api/sources/' + 'a'.repeat(64)], ['GET', '/api/courses/build/' + '0'.repeat(8) + '-0000-0000-0000-' + '0'.repeat(12)], ['PUT', '/api/visuals/caching'], ['DELETE', '/api/visuals/caching']] as const) {
+    for (const [method, path] of [['POST', '/api/routing'], ['POST', '/api/connectors/ollama/test'], ['GET', '/api/visuals/templates'], ['POST', '/api/visuals/validate'], ['POST', '/api/visuals/generate'], ['POST', '/api/sources'],['POST', '/api/courses/build'], ['GET', '/api/sources/' + 'a'.repeat(64)], ['GET', '/api/courses/build/' + '0'.repeat(8) + '-0000-0000-0000-' + '0'.repeat(12)], ['PUT', '/api/visuals/caching'], ['DELETE', '/api/visuals/caching'], ['GET', '/api/local'], ['POST', '/api/local/pull'], ['POST', '/api/local/start']] as const) {
       const r = await fetch(c.base + path, { method, headers: { 'content-type': 'application/json' }, ...(method === 'POST' ? { body: '{}' } : {}) });
       assert.equal(r.status, 404, method + ' ' + path);
     }

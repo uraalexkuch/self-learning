@@ -34,6 +34,8 @@ export class Router {
   setRouting(r: RoutingConfig): void { this.routing = { ...r }; }
   setAllowCloud(v: boolean): void { this.routing = { ...this.routing, allowCloud: v }; }
   get(id: string): Connector | undefined { return this.connectors.get(id); }
+  /** Adds or replaces a connector (the local model set up from the interface). */
+  upsert(c: Connector): void { this.connectors.set(c.id, c); this.downUntil.delete(c.id); }
   all(): Connector[] { return [...this.connectors.values()]; }
   statsFor(id: string): ConnectorStats { return this.stats.get(id) ?? { requests: 0, failures: 0, inputTokens: 0, outputTokens: 0 }; }
 

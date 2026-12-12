@@ -1,14 +1,17 @@
 import { join } from 'node:path';
 import { configPath, loadConfig, mentorHome, readSecrets, resolveKey, saveConfig, validateConfig, type MentorConfig, type RoutingConfig } from './config.js';
-import { buildConnectors } from './connectors/factory.js';
+import { buildConnectors, createConnector } from './connectors/factory.js';
 import { classifyBaseUrl } from './connectors/base.js';
 import { Router } from './connectors/router.js';
-import type { Connector, ConnectorKind } from './connectors/types.js';
+import type { Connector, ConnectorConfig, ConnectorKind } from './connectors/types.js';
 import { CourseLibrary, type CourseInfo } from './content/courses.js';
 import { emptyGuide, stripMd, type Guide } from './content/guide.js';
 import { VisualLibrary } from './content/visual-library.js';
 import { RouterLlm, type Llm } from './learn/llm.js';
 import { CourseBuilds } from './learn/build-jobs.js';
+import { GEMMA4 } from './local/catalog.js';
+import type { Hardware, Runner } from './local/hardware.js';
+import { LocalModel } from './local/local-model.js';
 import { FileStore, type Store } from './learn/store.js';
 import { Tutor } from './learn/tutor.js';
 import { QdrantClient } from './services/qdrant.js';
@@ -16,6 +19,9 @@ import { Retriever, type Embedder } from './services/retriever.js';
 import { WhisperClient } from './services/whisper.js';
 import { MentorError, errMessage } from './util/errors.js';
 import { hostOf } from './util/http.js';
+
+/** Connector id of the local model set up from the interface. */
+export const LOCAL_ID = 'local';
 
 export const VERSION = '0.1.0';
 
@@ -39,6 +45,9 @@ export interface AppOptions {
    * Off by default: a learner sees only courses. Also on with MENTOR_ADMIN=1.
    */
   admin?: boolean;
+  /** Hardware probe and program runner for the local model (tests). */
+  localProbe?: () => Promise<Hardware>;
+  run?: Runner;
 }
 
 export interface ConnectorStatus {
@@ -59,6 +68,7 @@ export class App {
   readonly learnLlm: Llm;
   readonly admin: boolean;
   readonly builds: CourseBuilds;
+  readonly local: LocalModel;
   readonly courses: CourseLibrary;
   private cur!: { id: string | null; guide: Guide; retriever: Retriever; tutor: Tutor; store: Store; visuals: VisualLibrary; qdrant: QdrantClient | undefined };
   private readonly fixed: { guide: Guide; contentDir: string | undefined } | undefined;
@@ -87,6 +97,14 @@ export class App {
     };
     this.builds = new CourseBuilds(join(this.home, 'sources'), { llm: this.llm, importCourse: (b) => this.importCourse(b), courseIds: () => this.courses.ids() });
     this.courses = new CourseLibrary(join(this.home, 'courses'));
+    this.local = new LocalModel({
+      ollamaUrl: () => this.config.connectors.find((c) => c.id === LOCAL_ID)?.baseUrl ?? this.config.connectors.find((c) => c.type === 'ollama')?.baseUrl ?? 'http://localhost:11434',
+      use: (tag) => this.useLocalModel(tag),
+      active: () => this.config.connectors.find((c) => c.id === LOCAL_ID)?.model ?? null,
+      env: this.env,
+      ...(o.localProbe ? { probe: o.localProbe } : {}),
+      ...(o.run ? { run: o.run } : {}),
+    });
     this.fixed = o.guide ? { guide: o.guide, contentDir: o.contentDir } : undefined;
     this.sharedStore = o.store;
     this.now = o.now;
@@ -164,6 +182,25 @@ export class App {
         return this.router.embed(texts, opts);
       },
     };
+  }
+
+  /**
+   * Makes a pulled local model the mentor's model: its connector goes first for explanations and
+   * service tasks, and learning uses it (answers and questions about the course). Saved to config.
+   */
+  useLocalModel(tag: string): RoutingConfig {
+    const base = this.config.connectors.find((c) => c.id === LOCAL_ID)?.baseUrl ?? this.config.connectors.find((c) => c.type === 'ollama')?.baseUrl ?? 'http://localhost:11434';
+    const spec = GEMMA4.find((m) => m.tag === tag);
+    const cfg: ConnectorConfig = { id: LOCAL_ID, type: 'ollama', baseUrl: base, model: tag, label: `${spec?.label ?? tag} (локально)`, numCtx: 8192, timeoutMs: 300_000 };
+    const r = this.router.getRouting();
+    const first = (ids: string[]) => [LOCAL_ID, ...ids.filter((x) => x !== LOCAL_ID)];
+    const next = validateConfig({ ...this.config, connectors: [...this.config.connectors.filter((c) => c.id !== LOCAL_ID), cfg], routing: { ...r, strong: first(r.strong), cheap: first(r.cheap.length ? r.cheap : r.strong), learnWithModel: true } });
+    this.router.upsert(createConnector(cfg, this.env));
+    this.router.setRouting(next.routing);
+    this.config = next;
+    try { saveConfig(next, this.configFile); }
+    catch (e) { throw new MentorError('config', `Модель підключено, але не збережено у ${this.configFile}: ${errMessage(e)}`); }
+    return this.router.getRouting();
   }
 
   /** Status for the browser: a learner gets no connection details, only what learning needs. */

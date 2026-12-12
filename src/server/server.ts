@@ -20,7 +20,7 @@ const COURSE_LIMIT = 20 * 1024 * 1024;
 
 /** Connections, routing, visuals editing, textbook sources and course builds: developer mode only. Courses themselves are the learner's. */
 export function isAdminRoute(method: string, path: string): boolean {
-  if (/^\/api\/(sources|routing|connectors)(\/|$)/.test(path)) return true;
+  if (/^\/api\/(sources|routing|connectors|local)(\/|$)/.test(path)) return true;
   if (/^\/api\/courses\/build(\/|$)/.test(path)) return true;
   if (path === '/api/visuals/templates') return true;
   return method !== 'GET' && method !== 'HEAD' && path.startsWith('/api/visuals/');
@@ -209,6 +209,7 @@ export function createMentorServer(app: App, o: ServeOptions = {}): Server {
         if (!r) throw new HttpError(404, 'not_found', 'Сесію не знайдено');
         return sendJson(res, 200, r);
       }
+      if (path === '/api/local') return sendJson(res, 200, app.local.state());
       if ((m = path.match(/^\/api\/sources\/([0-9a-f]{64})$/))) return sendJson(res, 200, await app.builds.info(m[1]!));
       if ((m = path.match(/^\/api\/courses\/build\/([0-9a-f-]{36})$/))) return sendJson(res, 200, app.builds.get(m[1]!));
       throw new HttpError(404, 'not_found', 'Не знайдено');
@@ -216,6 +217,15 @@ export function createMentorServer(app: App, o: ServeOptions = {}): Server {
 
     if (method !== 'POST') throw new HttpError(405, 'method_not_allowed', 'Метод не підтримується');
 
+    if (path === '/api/local/refresh') { await body(req, 1024); app.local.refresh(); return sendJson(res, 200, app.local.state()); }
+    if (path === '/api/local/start') { await body(req, 1024); await app.local.startOllama(); return sendJson(res, 200, app.local.state()); }
+    if (path === '/api/local/pull' || path === '/api/local/use') {
+      const j = await jsonBody(req);
+      if (typeof j['tag'] !== 'string') throw new HttpError(400, 'bad_request', 'tag: назва моделі');
+      if (path === '/api/local/pull') app.local.pull(j['tag']); else await app.local.use(j['tag']);
+      return sendJson(res, 200, { ...app.local.state(), status: app.clientStatus() });
+    }
+    if (path === '/api/local/pull/cancel') { await body(req, 1024); app.local.cancelPull(); return sendJson(res, 200, app.local.state()); }
     if (path === '/api/sources') {
       // raw file upload: the textbook stays on this computer, in <home>/sources/
       const ct = (req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();

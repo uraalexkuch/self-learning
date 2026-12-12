@@ -96,6 +96,16 @@
       ],
       "status": "done",
       "evidence": "2026-12-12, Windows 11: bash ./init.sh → exit 0 (typecheck ok, tests 121/pass 121/fail 0, build ok). Справжні PDF: mentor course build --plan — геометрія (Мерзляк) 242 стор., 4 § / 23 пункти за змістом; алгебра (Істер) 3 розділи / 26 §. Демо з підробленою моделлю: POST /api/sources (PDF геометрії) + /api/courses/build full → 23 уроки, 23 вправи, 3 креслення, 0 збігів; джерело (автори, sha256) у списку курсів; креслення паралелограма: перетягування D перераховує AO=OC, BO=OD. UI-потік завантаження .txt → структура → форма джерела → курс створено. Незалежна перевірка (verifier): 1-й прохід [rejected] (витік конекторів у /api/status для учня, неповні корені зараховувались, неперевірені вправи без лічильника) — виправлено з тестами; 2-й прохід [approved]. Коміт: див. git log (feat-009)."
+    },
+    {
+      "id": "feat-010",
+      "name": "Локальна модель Gemma 4: фонова перевірка комп’ютера, вибір розміру, завантаження через Ollama",
+      "description": "src/local/hardware.ts (RAM, ядра, відеокарти: nvidia-smi, Windows CIM + реєстр лише читання, Linux lspci/sysfs, Apple unified; вільне місце в теці моделей Ollama й інші диски), src/local/catalog.ts (Gemma 4 e2b/e4b/12b/26b/31b з ollama.com, оцінка fast/ok/slow/no і вибір), src/local/local-model.ts (стан Ollama, запуск встановленої, фонове завантаження /api/pull з прогресом і скасуванням, use), App.useLocalModel (конектор local першим, learnWithModel, збереження config). API /api/local* лише для розробника, CLI mentor local check|pull|use, секція «Локальна модель» у «Підключенні», фонова перевірка при serve; демо з підробленою Ollama.",
+      "dependencies": [
+        "feat-009"
+      ],
+      "status": "done",
+      "evidence": "2026-12-12, Windows 11: bash ./init.sh → exit 0 (typecheck ok, tests 128/pass 128/fail 0, build ok). npx tsx src/cli.ts local check на цій машині: i7-13700H 20 потоків, 15.5 ГБ, Intel UHD (спільна), диск моделей C: вільно 3 ГБ, Ollama не встановлена → рекомендовано gemma4:e4b (процесор), 26b/31b не вміщуються, підказка перенести OLLAMA_MODELS на D:. Браузер (npm run demo, демо-залізо RTX 4060 8 ГБ + підроблена Ollama): E4B «здебільшого у відеопам’яті», «Завантажити» → прогрес → «завантажено й підключено», конектор Gemma 4 E4B (локально) першим, «навчання з моделлю»; питання «Що таке дискримінант?» отримало відповідь від локальної моделі через OllamaConnector. Незалежна перевірка (verifier): [approved]; зауваження (невиміряний диск як 0, синхронний виняток probe, тести скасування/помилки) виправлено."
     }
   ]
 }

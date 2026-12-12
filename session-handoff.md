@@ -31,5 +31,10 @@ src/content/{source.ts (новий), guide.ts, visual.ts, visual-examples.ts}, s
 ## Next Session Startup
 `cd apps/self-learning`, `bash ./init.sh`, `npm run demo` (режим розробника; `-- --learner` — режим учня)
 
+## Local model (feat-010)
+- `src/local/{hardware,catalog,local-model}.ts`, `App.useLocalModel`, `/api/local*` (admin), `mentor local check|pull|use`, секція в «Підключенні»
+- Перевірено: 128/128; `mentor local check` на цій машині; демо з підробленою Ollama (завантаження → підключення → відповідь); verifier [approved]
+- Не перевірено: справжня Ollama й справжнє завантаження (Ollama тут не встановлена, на C: 3 ГБ вільно)
+
 ## Recommended Next Step
-Локальна модель Gemma 4 (E4B/E2B) з фоновою перевіркою RAM/VRAM/диска й вибором розміру під пристрій; підключення через Ollama як конектор і для розмови по курсу.
+На машині власника: встановити Ollama, задати OLLAMA_MODELS=D:\\ollama\\models, `mentor local pull gemma4:e4b`, потім `mentor course build` геометрії повним режимом і перевірити якість уроків.

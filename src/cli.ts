@@ -27,6 +27,7 @@ const HELP = `mentor ${VERSION}: AI-наставник для самонавча
   serve [--port N] [--host H] [--admin]   веб-інтерфейс (http://127.0.0.1:4317); --admin — режим розробника: підключення, візуали, курси з підручників
   chat [--goal ...] [--skip-probe]  навчатися в терміналі (мета: path:<id> | lesson:<id> | problem:<n> | довільний запит)
   course list | course import <файл.json|тека> | course use <id> | course rm <id>   курси (формат: docs/course-format.md)
+  local [check | pull <модель> | use <модель>]   локальна модель Gemma 4: перевірка комп’ютера, завантаження через Ollama, підключення
   course build <підручник.pdf|.txt> --source "назва" [--authors …] [--year …] [--publisher …] [--title …] [--skeleton] [--max N] [--plan]
                        створити курс із підручника: модель пише уроки, вправи й візуали; джерело завжди зазначається
   doctor                         перевірити конфігурацію, активний курс і доступність конекторів
@@ -48,6 +49,7 @@ export async function main(argv: string[]): Promise<number> {
       case 'connectors': return cmdConnectors();
       case 'key': return await cmdKey(rest);
       case 'index': return await cmdIndex(rest);
+      case 'local': return await cmdLocal(rest);
       case 'course': return rest[0] === 'build' ? await cmdCourseBuild(rest.slice(1)) : cmdCourse(rest);
       case undefined: case 'help': case '--help': case '-h': out(HELP); return 0;
       case '--version': case '-v': out(VERSION); return 0;
@@ -66,6 +68,7 @@ const isLoopback = (h: string): boolean => h === '127.0.0.1' || h === 'localhost
 async function cmdServe(args: string[]): Promise<number> {
   const { values } = parseArgs({ args, options: { port: { type: 'string' }, host: { type: 'string' }, admin: { type: 'boolean' } } });
   const app = new App(values.admin ? { admin: true } : {});
+  app.local.refresh(); // background check of this computer for a local model
   const host = values.host ?? '127.0.0.1';
   const port = values.port !== undefined ? Number(values.port) : app.config.server.port;
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new MentorError('bad_request', 'Некоректний порт');
@@ -233,6 +236,45 @@ async function cmdIndex(args: string[]): Promise<number> {
 }
 
 /* ───────── course ───────── */
+
+async function cmdLocal(args: string[]): Promise<number> {
+  const [sub = 'check', tag] = args;
+  const app = new App();
+  app.local.refresh(); await app.local.settled();
+  const st = app.local.state();
+  const hw = st.hardware;
+  if (!hw) { err(`Не вдалося перевірити комп’ютер: ${st.error ?? 'невідома помилка'}`); return 1; }
+  if (sub === 'check') {
+    out(bold('Комп’ютер'));
+    out(`  Процесор: ${hw.cpu.model} (${hw.cpu.cores} потоків) · пам’ять ${hw.ramGB} ГБ (вільно ${hw.freeRamGB})`);
+    for (const g of hw.gpus) out(`  Графіка: ${g.name}${g.vramGB ? ` · ${g.vramGB} ГБ` : g.dedicated ? '' : ' (спільна пам’ять)'}`);
+    out(`  Моделі Ollama: ${hw.modelsDir.path} · вільно ${hw.modelsDir.freeGB === null ? 'не виміряно' : hw.modelsDir.freeGB + ' ГБ'}`);
+    out(bold('Ollama'));
+    out(st.ollama?.running ? green(`  працює${st.ollama.version ? ' ' + st.ollama.version : ''}; моделі: ${st.ollama.models.join(', ') || 'немає'}`) : st.ollama?.installed ? yellow('  встановлена, але не запущена') : yellow('  не встановлена: https://ollama.com/download (Windows: winget install Ollama.Ollama)'));
+    out(bold('Gemma 4'));
+    const mark = { fast: green('швидко'), ok: green('придатно'), slow: yellow('повільно'), no: dim('не вміщується') };
+    for (const m of st.recommendation!.models) out(`  ${m.tag === st.recommendation!.choice ? green('→') : ' '} ${m.tag.padEnd(12)} ${String(m.sizeGB).padStart(4)} ГБ  ${mark[m.fit]}  ${dim(m.reason)}${m.diskOk ? '' : yellow(' · замало місця на диску')}`);
+    out(st.recommendation!.reason);
+    if (st.active) out(dim(`Підключено: ${st.active}`));
+    else if (st.recommendation!.choice) out(dim(`Завантажити й підключити: mentor local pull ${st.recommendation!.choice}`));
+    return 0;
+  }
+  if ((sub === 'pull' || sub === 'use') && tag) {
+    if (sub === 'use') { await app.local.use(tag); out(green(`Підключено ${tag}: наставник відповідає й пояснює локальною моделлю`)); return 0; }
+    if (!st.ollama?.running) { if (st.ollama?.installed) await app.local.startOllama(); else { err('Ollama не встановлена: https://ollama.com/download'); return 1; } }
+    app.local.pull(tag);
+    let last = '';
+    for (;;) {
+      const p = app.local.state().pull!;
+      const line = p.total ? `${p.status} ${Math.floor((p.completed / p.total) * 100)}%` : p.status;
+      if (line !== last) { out(dim(line)); last = line; }
+      if (p.state !== 'running') { if (p.state === 'done') { out(green(`Готово: ${tag} підключено`)); return 0; } err(`Не вдалося: ${p.error}`); return 1; }
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
+  err('Використання: mentor local [check | pull <модель> | use <модель>]');
+  return 2;
+}
 
 async function cmdCourseBuild(args: string[]): Promise<number> {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {

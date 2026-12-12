@@ -1,6 +1,9 @@
 // Демо-сервер для перегляду інтерфейсу без ключів і моделей: підроблені конектори з готовими відповідями.
 // Запуск: node --import tsx scripts/ui-demo.ts [порт] [--empty]  (--empty: без курсу, щоб перевірити імпорт)
 import { mkdtempSync, readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import type { Hardware } from '../src/local/hardware.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { App } from '../src/app.js';
@@ -35,15 +38,46 @@ const script: Script = (req) => {
   return { chunks };
 };
 const dir = mkdtempSync(join(tmpdir(), 'mentor-demo-'));
+
+// a stand-in Ollama for the local model: version, models, a pull with progress, chat answers
+const pulled = new Set<string>();
+const ollama = createServer((req, res) => {
+  const chunks: Buffer[] = [];
+  req.on('data', (c: Buffer) => chunks.push(c));
+  req.on('end', async () => {
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown> : {};
+    res.setHeader('content-type', 'application/json');
+    if (req.url === '/api/version') return res.end(JSON.stringify({ version: '0.20.0-demo' }));
+    if (req.url === '/api/tags') return res.end(JSON.stringify({ models: [...pulled].map((name) => ({ name })) }));
+    if (req.url === '/api/pull') {
+      res.setHeader('content-type', 'application/x-ndjson');
+      const total = 6_600_000_000;
+      res.write(JSON.stringify({ status: 'pulling manifest' }) + '\n');
+      for (let k = 1; k <= 20; k++) { await new Promise((r) => setTimeout(r, 250)); res.write(JSON.stringify({ status: 'pulling model', total, completed: Math.round((total * k) / 20) }) + '\n'); }
+      pulled.add(String(body['model']));
+      return res.end(JSON.stringify({ status: 'success' }) + '\n');
+    }
+    if (req.url === '/api/chat') {
+      res.setHeader('content-type', 'application/x-ndjson');
+      for (const t of ['**Локальна Gemma 4 (демо).** ', 'Тут відповідає модель на вашому комп’ютері, ', 'без інтернету.']) res.write(JSON.stringify({ message: { role: 'assistant', content: t }, done: false }) + '\n');
+      return res.end(JSON.stringify({ message: { role: 'assistant', content: '' }, done: true, prompt_eval_count: 10, eval_count: 20 }) + '\n');
+    }
+    res.statusCode = 404; res.end('{}');
+  });
+});
+await new Promise<void>((r) => ollama.listen(0, '127.0.0.1', r));
+const ollamaUrl = `http://127.0.0.1:${(ollama.address() as AddressInfo).port}`;
+// demo hardware: a typical laptop with an 8 GB graphics card
+const demoHardware = async (): Promise<Hardware> => ({ os: 'win32', arch: 'x64', cpu: { model: 'Demo CPU', cores: 16 }, ramGB: 16, freeRamGB: 9, gpus: [{ name: 'NVIDIA GeForce RTX 4060 Laptop (демо)', vendor: 'nvidia', vramGB: 8, dedicated: true }], unifiedMemory: false, modelsDir: { path: 'C:\\Users\\demo\\.ollama\\models', freeGB: 120 }, otherDisks: [], checkedAt: new Date().toISOString() });
 const config = validateConfig({
-  connectors: [{ id: 'ollama', type: 'ollama', baseUrl: 'http://localhost:11434', label: 'Ollama (локально)', model: 'qwen3:8b' }, { id: 'anthropic', type: 'anthropic', model: 'claude-sonnet-5-5', label: 'Anthropic', apiKeyEnv: 'ANTHROPIC_API_KEY' }],
+  connectors: [{ id: 'ollama', type: 'ollama', baseUrl: ollamaUrl, label: 'Ollama (локально)', model: 'qwen3:8b' }, { id: 'anthropic', type: 'anthropic', model: 'claude-sonnet-5-5', label: 'Anthropic', apiKeyEnv: 'ANTHROPIC_API_KEY' }],
   routing: { strong: ['ollama', 'anthropic'], embed: [], allowCloud: false }, services: { whisper: { baseUrl: 'http://localhost:9000/v1' } },
 });
 const connectors = new Map<string, Connector>([
   ['ollama', new FakeConnector('ollama', 'local', script, false, 'Ollama (локально)', 'http://localhost:11434')],
   ['anthropic', new FakeConnector('anthropic', 'cloud', script, false, 'Anthropic', 'https://api.anthropic.com')],
 ]);
-const app = new App({ config, configFile: join(dir, 'config.json'), home: dir, connectors, env: {}, admin: !process.argv.includes('--learner') });
+const app = new App({ config, configFile: join(dir, 'config.json'), home: dir, connectors, env: {}, localProbe: demoHardware, admin: !process.argv.includes('--learner') });
 if (!process.argv.includes('--empty')) {
   app.importCourse(JSON.parse(readFileSync(join(import.meta.dirname, '..', 'courses', 'algebra-8.json'), 'utf8')));
 }

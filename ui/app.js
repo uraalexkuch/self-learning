@@ -427,7 +427,57 @@ async function openSettings() {
   const dlg = document.getElementById('settings');
   dlg.replaceChildren(h('p', { class: 'muted' }, 'Завантаження…'));
   if (!dlg.open) dlg.showModal();
-  renderSettings(dlg, { tests: {}, msg: null });
+  const ui = { tests: {}, msg: null, local: null, localErr: '' };
+  renderSettings(dlg, ui);
+  loadLocal(dlg, ui, true);
+}
+
+/* ───────── локальна модель ───────── */
+
+async function loadLocal(dlg, ui, refresh) {
+  try { ui.local = await api(refresh ? 'POST' : 'GET', refresh ? '/api/local/refresh' : '/api/local', refresh ? {} : undefined); ui.localErr = ''; } catch (e) { ui.localErr = e.message; }
+  if (!dlg.open) return;
+  renderSettings(dlg, ui);
+  // the check and the download run in the background: follow them while the dialog is open
+  if (ui.local && (ui.local.checking || (ui.local.pull && ui.local.pull.state === 'running'))) setTimeout(() => loadLocal(dlg, ui, false), 1000);
+  else if (ui.local && ui.local.pull && ui.local.pull.state === 'done' && !ui.localDoneSeen) { ui.localDoneSeen = true; await refreshStatus(); renderTop(); renderSettings(dlg, ui); }
+}
+
+function localSection(dlg, ui) {
+  const L = ui.local;
+  const act = async (path, body, msg) => {
+    ui.localErr = ''; ui.localBusy = true; renderSettings(dlg, ui);
+    try { const r = await api('POST', path, body || {}); ui.local = r; if (r.status) { await refreshStatus(); renderTop(); } if (msg) ui.msg = { ok: true, text: msg }; } catch (e) { ui.localErr = e.message; }
+    ui.localBusy = false; renderSettings(dlg, ui);
+    if (ui.local && ((ui.local.pull && ui.local.pull.state === 'running') || ui.local.checking)) { ui.localDoneSeen = false; setTimeout(() => loadLocal(dlg, ui, false), 1000); }
+  };
+  const head = [h('h3', { style: 'margin:0' }, 'Локальна модель'), h('p', { class: 'small muted', style: 'margin:.3rem 0 .6rem' }, 'Gemma 4 працює на цьому комп’ютері через Ollama, без інтернету й ключів: відповідає на питання по курсу й пояснює. Розмір моделі підбирається під пам’ять, відеокарту й вільне місце.')];
+  if (!L || L.checking) return h('div', { class: 'card' }, head, h('p', { class: 'small muted' }, ui.localErr || 'Перевіряю комп’ютер…'));
+  const hw = L.hardware; const rec = L.recommendation; const o = L.ollama || {};
+  if (!hw) return h('div', { class: 'card' }, head, h('div', { class: 'error' }, 'Не вдалося перевірити комп’ютер: ' + (L.error || ui.localErr)));
+  const gpu = hw.gpus.map((g) => g.name + (g.vramGB ? ` (${g.vramGB} ГБ)` : g.dedicated ? '' : ', спільна пам’ять')).join('; ') || 'немає даних';
+  const fitName = { fast: 'швидко', ok: 'придатно', slow: 'повільно', no: 'не вміщується' };
+  const pulled = (tag) => (o.models || []).some((m) => m === tag || m === tag + ':latest');
+  const p = L.pull;
+  const rows = rec.models.map((m) => h('div', { class: 'local-row' + (m.tag === rec.choice ? ' chosen' : '') },
+    h('div', null, h('b', null, m.label), m.tag === rec.choice ? h('span', { class: 'pill model' }, 'рекомендовано') : null, L.active === m.tag ? h('span', { class: 'pill model' }, 'підключено') : null, h('span', { class: 'muted small' }, ` ${m.sizeGB} ГБ · `), h('span', { class: 'fit fit-' + m.fit }, fitName[m.fit]),
+      h('div', { class: 'small muted' }, m.note + ' · ' + m.reason + (m.diskOk ? '' : ' · замало місця на диску'))),
+    m.fit === 'no' || L.active === m.tag ? null : pulled(m.tag)
+      ? h('button', { disabled: ui.localBusy, onclick: () => act('/api/local/use', { tag: m.tag }, `Підключено ${m.label}.`) }, 'Підключити')
+      : h('button', { class: m.tag === rec.choice ? 'primary' : '', disabled: ui.localBusy || !o.running || !m.diskOk || (p && p.state === 'running'), onclick: () => act('/api/local/pull', { tag: m.tag }) }, 'Завантажити')));
+  const ollamaLine = o.running ? h('p', { class: 'small' }, `Ollama працює${o.version ? ' (' + o.version + ')' : ''}. Завантажені моделі: ${(o.models || []).join(', ') || 'немає'}.`)
+    : o.installed ? h('div', { class: 'row' }, h('span', { class: 'small' }, 'Ollama встановлена, але не запущена.'), h('button', { disabled: ui.localBusy, onclick: () => act('/api/local/start') }, 'Запустити Ollama'))
+    : h('p', { class: 'small' }, 'Ollama не встановлена. Встановіть її з ollama.com/download (Windows: «winget install Ollama.Ollama»), потім натисніть «Перевірити ще раз».');
+  const pct = p && p.total ? Math.floor((p.completed / p.total) * 100) : 0;
+  const progress = p && p.state === 'running' ? h('div', null, h('p', { class: 'small' }, `${p.tag}: ${p.status}${p.total ? ` · ${pct}%` : ''}`), h('progress', { max: 100, value: pct, 'aria-label': 'Завантаження моделі' }), h('button', { class: 'ghost', onclick: () => act('/api/local/pull/cancel') }, 'Скасувати'))
+    : p && p.state === 'error' ? h('div', { class: 'error' }, `Не вдалося завантажити ${p.tag}: ${p.error}`) : p && p.state === 'done' ? h('div', { class: 'notice' }, `${p.tag} завантажено й підключено: наставник відповідає й пояснює локально.`) : null;
+  return h('div', { class: 'card' }, head,
+    h('p', { class: 'small' }, `Процесор: ${hw.cpu.model} (${hw.cpu.cores} потоків) · пам’ять ${hw.ramGB} ГБ · графіка: ${gpu}`),
+    h('p', { class: 'small' }, `Диск із моделями: ${hw.modelsDir.path}, вільно ${hw.modelsDir.freeGB === null ? 'не вдалося виміряти' : hw.modelsDir.freeGB + ' ГБ'}` + (rec.disk.suggest ? `. Замало місця: перенесіть теку моделей на ${rec.disk.suggest} (змінна середовища OLLAMA_MODELS, потім перезапустіть Ollama).` : '')),
+    h('p', null, h('b', null, rec.reason)),
+    ollamaLine, progress, ui.localErr ? h('div', { class: 'error', role: 'alert' }, ui.localErr) : null,
+    h('div', { class: 'local-list' }, rows),
+    h('div', { class: 'row', style: 'margin-top:.6rem' }, h('button', { class: 'ghost', disabled: ui.localBusy, onclick: () => { ui.local = null; renderSettings(dlg, ui); loadLocal(dlg, ui, true); } }, 'Перевірити ще раз')));
 }
 
 function renderSettings(dlg, ui) {
@@ -457,6 +507,7 @@ function renderSettings(dlg, ui) {
 
   dlg.replaceChildren(...[
     h('div', { class: 'row' }, h('h2', { id: 'settings-title', style: 'margin:0' }, 'Підключення моделей'), h('span', { class: 'spacer' }), h('button', { onclick: () => dlg.close() }, 'Закрити')),
+    localSection(dlg, ui),
     h('div', { class: 'card' }, h('label', { class: 'row', htmlFor: 'learn-model' }, learnBox, h('b', null, 'Модель пояснює й оцінює під час навчання')),
       h('p', { class: 'small muted', style: 'margin:.4rem 0 0' }, 'Вимкнено (типово): модель лише створює курси й візуали, а навчання за готовим курсом повністю самодостатнє: пояснення, вправи й перевірка відповідей працюють без моделі.')),
     h('div', { class: 'card' }, h('label', { class: 'row', htmlFor: 'allow' }, allowBox, h('b', null, 'Дозволити надсилати дані навчання в хмарні API')),

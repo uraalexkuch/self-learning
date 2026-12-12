@@ -29,7 +29,7 @@ src/content/{source.ts (новий), guide.ts, visual.ts, visual-examples.ts}, s
 - На цьому комп’ютері немає конфігурації моделі й не запущений Ollama: справжній «Повний курс» не запускався, перевірено підробленою моделлю; каркас працює без моделі
 
 ## Next Session Startup
-`cd apps/self-learning`, `bash ./init.sh`, `npm run demo` (режим розробника; `-- --learner` — режим учня)
+`cd D:\web_ptoject\self-learning`, `bash ./init.sh`, `npm run demo` (режим розробника; `-- --learner` — режим учня)
 
 ## Local model (feat-010)
 - `src/local/{hardware,catalog,local-model}.ts`, `App.useLocalModel`, `/api/local*` (admin), `mentor local check|pull|use`, секція в «Підключенні»

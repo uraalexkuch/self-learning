@@ -7,7 +7,7 @@
 Before writing code:
 
 1. `pwd`; прочитати цей файл, `docs/ARCHITECTURE.md`, `README.md`
-2. `./init.sh` (install → typecheck → test → build; на Windows: `bash ./init.sh`): базовий стан має бути зеленим. Застосунок живе в `apps/self-learning/` монорепо: команди запускати з цього каталогу, файли монорепо поза ним не чіпати
+2. `./init.sh` (install → typecheck → test → build; на Windows: `bash ./init.sh`): базовий стан має бути зеленим.
 3. Уроки з помилок: `tasks/lessons.md`
 4. `feature_list.json` → один незавершений пункт; `progress.md`, `session-handoff.md`
 

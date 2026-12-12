@@ -6,6 +6,8 @@ export interface Step { k: string; t: string; b: string; i?: string; lbl?: strin
 export interface Lesson {
   id: string; ch: number; t: string; min: number; lvl?: string; lead: string;
   learn: string[]; mt: Record<string, string>; S: Step[];
+  /** Where this lesson's topic is in the source, e.g. «§ 1, п. 3, с. 22–27». */
+  src?: string;
 }
 export interface QuizQ { idx: number; ch: number; q: string; o: string[]; a: number; e: string; lesson: string }
 export interface Card { id: string; th: string; t: string; x: string; pts: string[]; ls: string | null }
@@ -16,7 +18,19 @@ export interface Problem { symptom: string; lessons: string[] }
 /** An exercise with a known answer: graded exactly, without a model. `a` lists accepted answers. */
 export interface Exercise { id: string; ls: string; q: string; a: string[]; sol: string; hints: string[]; lvl: number }
 
-export interface Course { title: string; subject: string; description: string }
+/** The work a course is based on. Shown wherever the course is, so authorship is never lost. */
+export interface CourseSource {
+  title: string;
+  authors?: string;
+  year?: string;
+  publisher?: string;
+  url?: string;
+  /** How the source was used, e.g. «структура тем; тексти власні». */
+  note?: string;
+  /** SHA-256 of the source file the course was built from. */
+  sha256?: string;
+}
+export interface Course { title: string; subject: string; description: string; source?: CourseSource }
 
 export interface Guide {
   course: Course;
@@ -74,6 +88,7 @@ function shapeErrors(g: Record<string, unknown>, graph: Record<string, unknown>)
     if (!isStr(l['lead'])) e.push(`${w}.lead: короткий вступ`);
     if (!isStrArr(l['learn'])) e.push(`${w}.learn: масив рядків`);
     if (l['mt'] !== undefined && !isObj(l['mt'])) e.push(`${w}.mt: об’єкт`);
+    if (l['src'] !== undefined && !(isStr(l['src']) && l['src'].length <= 160)) e.push(`${w}.src: рядок до 160 символів`);
     if (!Array.isArray(l['S']) || l['S'].length === 0) e.push(`${w}.S: хоча б один крок`);
     else (l['S'] as unknown[]).forEach((st, j) => {
       if (!isObj(st) || !isStr(st['k']) || !isStr(st['t']) || !isStr(st['b'])) e.push(`${w}.S[${j}]: потрібні рядки k, t, b`);
@@ -159,7 +174,16 @@ function parseCourse(j: unknown): Course {
   const s = (k: string, max: number): string => (isStr(j[k]) ? (j[k] as string).trim().slice(0, max) : '');
   const title = s('title', 120); const subject = s('subject', 120);
   if (!title || !subject) throw new MentorError('config', 'course.json: потрібні непорожні title і subject');
-  return { title, subject, description: s('description', 500) };
+  let source: CourseSource | undefined;
+  if (j['source'] !== undefined) {
+    const src = j['source'];
+    if (!isObj(src) || !isStr(src['title']) || !src['title'].trim()) throw new MentorError('config', 'course.source: потрібен об’єкт із непорожнім title');
+    const f = (k: string, max: number): string | undefined => (isStr(src[k]) && (src[k] as string).trim() ? (src[k] as string).trim().slice(0, max) : undefined);
+    source = { title: f('title', 200)! };
+    for (const [k, max] of [['authors', 200], ['year', 20], ['publisher', 120], ['url', 300], ['note', 300], ['sha256', 64]] as const) { const v = f(k, max); if (v) source[k] = v; }
+    if (source.url && !/^https?:\/\//.test(source.url)) throw new MentorError('config', 'course.source.url: лише http(s)');
+  }
+  return { title, subject, description: s('description', 500), ...(source ? { source } : {}) };
 }
 
 function findCycle(graph: Map<string, string[]>): string[] | null {

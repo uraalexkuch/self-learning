@@ -17,7 +17,8 @@
     "start": "node --import tsx src/cli.ts serve",
     "doctor": "node --import tsx src/cli.ts doctor",
     "chat": "node --import tsx src/cli.ts chat",
-    "demo": "node --import tsx scripts/ui-demo.ts"
+    "demo": "node --import tsx scripts/ui-demo.ts",
+    "admin": "node --import tsx src/cli.ts serve --admin"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

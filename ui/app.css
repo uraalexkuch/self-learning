@@ -210,3 +210,34 @@ input.answer{width:100%;font:500 18px ui-monospace,SFMono-Regular,Consolas,monos
 .vz-param input{width:100%;accent-color:var(--accent)}
 .vz-pval{text-align:right;font-variant-numeric:tabular-nums;font-weight:600}
 @media (prefers-reduced-motion:reduce){.vz-curve.enter{animation:none;stroke-dashoffset:0}}
+
+/* geometry */
+.vz-geosvg{max-height:460px;touch-action:none}
+.vz-gshape{stroke-width:2.5;stroke-linejoin:round;stroke-linecap:round;transition:opacity .3s cubic-bezier(.22,1,.36,1)}
+.vz-gshape.fill{fill-opacity:.12}
+.vz-gshape.hl{stroke-width:4}
+.vz-gshape.dim{opacity:.3}
+.vz-gshape.dashed{stroke-dasharray:6 6}
+.vz-gshape.enter{stroke-dasharray:1;stroke-dashoffset:1;animation:vz-draw .9s cubic-bezier(.22,1,.36,1) forwards}
+.vz-gpt{fill:var(--ink);stroke:var(--panel);stroke-width:2}
+.vz-gpt.drag{fill:var(--accent)}
+.vz-gpt.hl{fill:#b45309}
+.vz-handle{fill:transparent;cursor:grab;outline:none}
+.vz-handle:focus-visible{stroke:var(--accent);stroke-width:2;fill:rgba(15,118,110,.12)}
+.vz-handle:active{cursor:grabbing}
+.vz-svg text.vz-glabel{font-size:13px;fill:var(--muted);paint-order:stroke;stroke:var(--panel);stroke-width:4px}
+.vz-measures{display:flex;flex-wrap:wrap;gap:8px;list-style:none;margin:8px 0 0;padding:0;font-size:14px;font-variant-numeric:tabular-nums}
+.vz-measures li{display:flex;gap:8px;padding:4px 12px;border:1px solid var(--line);border-radius:8px}
+.vz-measures li.hl{border-color:var(--accent)}
+@media (prefers-reduced-motion:reduce){.vz-gshape.enter{animation:none;stroke-dashoffset:0}}
+
+/* course from a textbook */
+.source-line{margin:12px 0 0}
+.form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+.field{display:grid;gap:4px;font-size:14px}
+.field .req{color:#b91c1c}
+.radios{display:grid;gap:8px}
+.radio{display:flex;gap:8px;align-items:flex-start;font-size:14px;cursor:pointer}
+.radio.disabled{opacity:.6;cursor:not-allowed}
+.radio input{margin-top:3px}
+progress{width:100%;height:8px;accent-color:var(--accent)}

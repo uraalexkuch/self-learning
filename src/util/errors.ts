@@ -1,6 +1,6 @@
 export type ErrorCode =
   | 'network' | 'timeout' | 'auth' | 'rate_limit' | 'server'
-  | 'bad_request' | 'not_found' | 'protocol' | 'aborted' | 'config' | 'unavailable';
+  | 'bad_request' | 'not_found' | 'protocol' | 'aborted' | 'config' | 'unavailable' | 'conflict';
 
 export class MentorError extends Error {
   readonly code: ErrorCode;

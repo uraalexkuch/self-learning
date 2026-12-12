@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { App, VERSION } from './app.js';
 import { classifyBaseUrl } from './connectors/base.js';
@@ -24,9 +24,11 @@ const HELP = `mentor ${VERSION}: AI-наставник для самонавча
 
 Використання: mentor <команда> [параметри]
 
-  serve [--port N] [--host H]    запустити веб-інтерфейс (за замовчуванням http://127.0.0.1:4317)
+  serve [--port N] [--host H] [--admin]   веб-інтерфейс (http://127.0.0.1:4317); --admin — режим розробника: підключення, візуали, курси з підручників
   chat [--goal ...] [--skip-probe]  навчатися в терміналі (мета: path:<id> | lesson:<id> | problem:<n> | довільний запит)
   course list | course import <файл.json|тека> | course use <id> | course rm <id>   курси (формат: docs/course-format.md)
+  course build <підручник.pdf|.txt> --source "назва" [--authors …] [--year …] [--publisher …] [--title …] [--skeleton] [--max N] [--plan]
+                       створити курс із підручника: модель пише уроки, вправи й візуали; джерело завжди зазначається
   doctor                         перевірити конфігурацію, активний курс і доступність конекторів
   init [--preset a,b] [--force]  створити config.json із шаблонів (${PRESETS.map((p) => p.id).join(', ')})
   connectors                     показати налаштовані конектори
@@ -46,7 +48,7 @@ export async function main(argv: string[]): Promise<number> {
       case 'connectors': return cmdConnectors();
       case 'key': return await cmdKey(rest);
       case 'index': return await cmdIndex(rest);
-      case 'course': return cmdCourse(rest);
+      case 'course': return rest[0] === 'build' ? await cmdCourseBuild(rest.slice(1)) : cmdCourse(rest);
       case undefined: case 'help': case '--help': case '-h': out(HELP); return 0;
       case '--version': case '-v': out(VERSION); return 0;
       default: err(`Невідома команда «${cmd}».\n`); err(HELP); return 2;
@@ -62,8 +64,8 @@ export async function main(argv: string[]): Promise<number> {
 const isLoopback = (h: string): boolean => h === '127.0.0.1' || h === 'localhost' || h === '::1';
 
 async function cmdServe(args: string[]): Promise<number> {
-  const { values } = parseArgs({ args, options: { port: { type: 'string' }, host: { type: 'string' } } });
-  const app = new App();
+  const { values } = parseArgs({ args, options: { port: { type: 'string' }, host: { type: 'string' }, admin: { type: 'boolean' } } });
+  const app = new App(values.admin ? { admin: true } : {});
   const host = values.host ?? '127.0.0.1';
   const port = values.port !== undefined ? Number(values.port) : app.config.server.port;
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new MentorError('bad_request', 'Некоректний порт');
@@ -75,6 +77,7 @@ async function cmdServe(args: string[]): Promise<number> {
   for (const k of st.connectors) out(`  • ${k.label} [${k.kind === 'cloud' ? 'хмара' : 'локально'}] ${k.host}${k.blocked ? dim(' — заблоковано політикою приватності') : ''}`);
   if (!loadConfig().fromFile) out(dim(`Конфігурації немає, працюють типові налаштування. Створіть її: mentor init (файл ${configPath()})`));
   if (!isLoopback(host)) err(yellow('УВАГА: сервер відкрито не лише для цього комп’ютера. Автентифікації немає: будь-хто в мережі зможе користуватись вашими конекторами й ключами.'));
+  out(app.admin ? yellow('Режим розробника: підключення, візуали й створення курсів із підручників') : dim('Режим учня: лише курси. Режим розробника: mentor serve --admin'));
   out(dim('Зупинити: Ctrl+C'));
   await new Promise<void>((resolve) => {
     const stop = (): void => { server.close(() => resolve()); server.closeAllConnections(); };
@@ -230,6 +233,44 @@ async function cmdIndex(args: string[]): Promise<number> {
 }
 
 /* ───────── course ───────── */
+
+async function cmdCourseBuild(args: string[]): Promise<number> {
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
+    source: { type: 'string' }, authors: { type: 'string' }, year: { type: 'string' }, publisher: { type: 'string' }, url: { type: 'string' },
+    title: { type: 'string' }, skeleton: { type: 'boolean' }, max: { type: 'string' }, plan: { type: 'boolean' },
+  } });
+  const file = positionals[0];
+  if (!file || !existsSync(file)) { err('Використання: mentor course build <підручник.pdf|.txt> --source "назва джерела" [--authors …] [--year …] [--skeleton] [--max N] [--plan]'); return 2; }
+  const app = new App();
+  const info = await app.builds.addSource(readFileSync(file), basename(file));
+  out(`${bold(info.file)}: ${info.pages} стор., ${info.fromToc ? 'структура за змістом' : 'змісту не знайдено, поділ на частини'}`);
+  for (const c of info.chapters) { out(`  ${bold(c.t)}`); for (const l of c.lessons) out(dim(`    ${l.src}  (${l.chars} симв.)`)); }
+  out(dim(`Джерело (з метаданих чи назви файлу): ${info.guess.title}${info.guess.authors ? ', ' + info.guess.authors : ''}`));
+  if (values.plan) return 0;
+  const title = values.source?.trim();
+  if (!title) { err('Вкажіть джерело: --source "назва підручника" (і бажано --authors, --year). Курс завжди зберігає посилання на джерело.'); return 2; }
+  const mode = values.skeleton ? 'skeleton' : 'full';
+  const job = app.builds.start({
+    sourceId: info.id, mode,
+    source: { title, ...(values.authors ? { authors: values.authors } : {}), ...(values.year ? { year: values.year } : {}), ...(values.publisher ? { publisher: values.publisher } : {}), ...(values.url ? { url: values.url } : {}) },
+    ...(values.title ? { title: values.title } : {}), ...(values.max ? { maxLessons: Number(values.max) } : {}),
+  });
+  let last = '';
+  for (;;) {
+    const j = app.builds.get(job.id);
+    const line = `${j.progress.done}/${j.progress.total || '…'} ${j.progress.current}`;
+    if (line !== last) { out(dim(line)); last = line; }
+    if (j.state !== 'running') {
+      if (j.state !== 'done') { err(`Не вдалося: ${j.error}`); return 1; }
+      const r = j.report!;
+      out(green(`Курс створено: ${j.courseId}. Уроків ${r.lessons} (написано ${r.written}, каркас ${r.skeleton}), вправ ${r.exercises}, візуалів ${r.visuals}`));
+      if (r.droppedExercises || r.copyRetries || r.unverifiedExercises) out(dim(`Відкинуто вправ із хибною відповіддю: ${r.droppedExercises}; без автоматичної перевірки: ${r.unverifiedExercises}; переписано через дослівні збіги: ${r.copyRetries}`));
+      for (const w of r.warnings.slice(0, 20)) out(dim(`  · ${w}`));
+      return 0;
+    }
+    await new Promise((res) => setTimeout(res, 500));
+  }
+}
 
 function cmdCourse(args: string[]): number {
   const [sub, arg] = args;

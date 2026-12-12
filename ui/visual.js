@@ -760,7 +760,188 @@ void main(){ vec3 n = normalize(vN); vec3 l = normalize(vec3(0.45, 0.85, 0.35));
     }
   }
 
-  function mount(v, o) { return v.kind === 'model3d' ? mountModel(v, o) : v.kind === 'plot' ? mountPlot(v, o) : mountDiagram(v, o); }
+  /* ───────── geometry drawings ───────── */
 
-  root.Visuals = { plotState, niceTicks, evalNode, sampleCurve, mountPlot, diagramState, modelState, sceneBounds, explodeVector, partMatrix, geometry, M, mount, mountDiagram, mountModel };
+  const sub = (a, b) => [a[0] - b[0], a[1] - b[1]];
+  const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  const areaOf = (ps) => Math.abs(ps.reduce((s, p, i) => { const q = ps[(i + 1) % ps.length]; return s + p[0] * q[1] - q[0] * p[1]; }, 0)) / 2;
+  const angleAt = (a, b, c) => { const u = sub(a, b), v = sub(c, b); const d = Math.hypot(...u) * Math.hypot(...v); return d ? Math.acos(Math.max(-1, Math.min(1, (u[0] * v[0] + u[1] * v[1]) / d))) * 180 / Math.PI : NaN; };
+
+  /** Coordinates of every point for the given free-point positions (derived points follow). */
+  function geoPoints(g, free) {
+    const P = {};
+    for (const p of g.points) {
+      let v = [NaN, NaN];
+      if ('x' in p) v = free[p.id] || [p.x, p.y];
+      else if (p.mid) { const [a, b] = p.mid.map((k) => P[k]); v = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; }
+      else if (p.sum) { const [a, b, c] = p.sum.map((k) => P[k]); v = [a[0] - b[0] + c[0], a[1] - b[1] + c[1]]; }
+      else if (p.on) { const [a, b] = p.on.map((k) => P[k]); v = [a[0] + (b[0] - a[0]) * p.t, a[1] + (b[1] - a[1]) * p.t]; }
+      else if (p.foot) {
+        const [q, a, b] = p.foot.map((k) => P[k]); const d = sub(b, a); const l = d[0] * d[0] + d[1] * d[1];
+        const t = l ? ((q[0] - a[0]) * d[0] + (q[1] - a[1]) * d[1]) / l : 0; v = [a[0] + d[0] * t, a[1] + d[1] * t];
+      } else if (p.cross) {
+        const [a, b, c, d] = p.cross.map((k) => P[k]); const r = sub(b, a), s = sub(d, c); const den = r[0] * s[1] - r[1] * s[0];
+        if (Math.abs(den) > 1e-12) { const t = ((c[0] - a[0]) * s[1] - (c[1] - a[1]) * s[0]) / den; v = [a[0] + r[0] * t, a[1] + r[1] * t]; }
+      }
+      P[p.id] = v;
+    }
+    return P;
+  }
+
+  /** Circle through three points (circumcircle) and the inscribed circle of a triangle. */
+  function circumcircle(a, b, c) {
+    const d = 2 * (a[0] * (b[1] - c[1]) + b[0] * (c[1] - a[1]) + c[0] * (a[1] - b[1]));
+    if (Math.abs(d) < 1e-12) return null;
+    const s = (p) => p[0] * p[0] + p[1] * p[1];
+    const x = (s(a) * (b[1] - c[1]) + s(b) * (c[1] - a[1]) + s(c) * (a[1] - b[1])) / d;
+    const y = (s(a) * (c[0] - b[0]) + s(b) * (a[0] - c[0]) + s(c) * (b[0] - a[0])) / d;
+    return { c: [x, y], r: dist([x, y], a) };
+  }
+  function incircle(a, b, c) {
+    const la = dist(b, c), lb = dist(a, c), lc = dist(a, b); const p = la + lb + lc;
+    if (p < 1e-12) return null;
+    return { c: [(la * a[0] + lb * b[0] + lc * c[0]) / p, (la * a[1] + lb * b[1] + lc * c[1]) / p], r: 2 * areaOf([a, b, c]) / p };
+  }
+
+  function geoMeasure(m, P) {
+    const ps = m.pts.map((k) => P[k]);
+    const name = m.label || (m.type === 'angle' ? `∠${m.pts.join('')}` : m.type === 'area' ? `S(${m.pts.join('')})` : m.type === 'perimeter' ? `P(${m.pts.join('')})` : m.pts.join(''));
+    const v = m.type === 'length' ? dist(ps[0], ps[1]) : m.type === 'angle' ? angleAt(ps[0], ps[1], ps[2]) : m.type === 'area' ? areaOf(ps) : ps.reduce((s, p, i) => s + dist(p, ps[(i + 1) % ps.length]), 0);
+    return { name, value: v, text: Number.isFinite(v) ? (m.type === 'angle' ? `${fmt(Math.round(v * 10) / 10)}°` : fmt(v)) : '—' };
+  }
+
+  function mountGeometry(g, o = {}) {
+    const W = 560; const H = Math.round(W * (g.view.y[1] - g.view.y[0]) / (g.view.x[1] - g.view.x[0]));
+    const k = W / (g.view.x[1] - g.view.x[0]);
+    const sx = (x) => (x - g.view.x[0]) * k, sy = (y) => H - (y - g.view.y[0]) * k;
+    const fx = (px) => g.view.x[0] + px / k, fy = (py) => g.view.y[0] + (H - py) / k;
+    const free = {}; for (const p of g.points) if ('x' in p) free[p.id] = [p.x, p.y];
+    const clampV = (v) => [Math.min(g.view.x[1], Math.max(g.view.x[0], v[0])), Math.min(g.view.y[1], Math.max(g.view.y[0], v[1]))];
+    let st = { visible: new Set(), highlight: new Set() }; let anim = null; let shown = new Set();
+    const all = [...g.points.map((p) => p.id), ...g.shapes.map((s) => s.id), ...(g.measures || []).map((m) => m.id)];
+
+    const figure = el('figure', { class: 'vz vz-geo', tabindex: '0', 'aria-roledescription': 'інтерактивне креслення' });
+    const svgEl = svg('svg', { viewBox: `0 0 ${W} ${H}`, class: 'vz-svg vz-geosvg', role: 'group', 'aria-label': g.title });
+    const panel = el('ul', { class: 'vz-measures', 'aria-live': 'polite' });
+    const hint = el('p', { class: 'vz-readout' }, g.points.some((p) => p.drag) ? 'Перетягуйте виділені точки (або фокус на точці й стрілки): виміри перераховуються.' : '');
+    const pl = player({ steps: g.steps, from: o.from, to: o.to, start: o.start, showText: o.showText, onChange: go });
+    figure.addEventListener('keydown', (e) => { if (e.target === figure) pl.key(e); });
+    figure.append(el('figcaption', { class: 'vz-title' }, g.title), el('div', { class: 'vz-svgwrap' }, svgEl), hint, panel, pl.caption, pl.bar);
+
+    const grid = svg('g', { class: 'vz-grid' });
+    const step = niceTicks(g.view.x[0], g.view.x[1], 10); const d = step.length > 1 ? step[1] - step[0] : 1;
+    for (let x = Math.ceil(g.view.x[0] / d) * d; x <= g.view.x[1]; x += d) grid.append(svg('line', { x1: sx(x), x2: sx(x), y1: 0, y2: H }));
+    for (let y = Math.ceil(g.view.y[0] / d) * d; y <= g.view.y[1]; y += d) grid.append(svg('line', { x1: 0, x2: W, y1: sy(y), y2: sy(y) }));
+    const layer = svg('g'); const handles = svg('g');
+    svgEl.append(grid, layer, handles);
+
+    // drag handles for free points (mouse, touch, keyboard)
+    let dragging = null;
+    const toWorld = (e) => { const r = svgEl.getBoundingClientRect(); return [fx(((e.clientX - r.left) / r.width) * W), fy(((e.clientY - r.top) / r.height) * H)]; };
+    svgEl.addEventListener('pointermove', (e) => { if (!dragging) return; free[dragging] = clampV(toWorld(e)); draw(false); });
+    const endDrag = () => { dragging = null; };
+    svgEl.addEventListener('pointerup', endDrag); svgEl.addEventListener('pointercancel', endDrag);
+
+    go(pl.index);
+    return figure;
+
+    function go(i) {
+      const s = g.steps[i] || {};
+      st = { visible: new Set(s.show && s.show.length ? s.show : all), highlight: new Set(s.highlight || []) };
+      if (anim) { cancelAnimationFrame(anim); anim = null; }
+      draw(true);
+      const move = s.move || {}; const keys = Object.keys(move);
+      if (!keys.length) return;
+      if (reducedMotion()) { for (const id of keys) free[id] = move[id]; draw(false); return; }
+      const from = {}; for (const id of keys) from[id] = free[id].slice();
+      const t0 = performance.now();
+      const tick = (now) => {
+        if (!figure.isConnected) { anim = null; return; }
+        const t = Math.min(1, (now - t0) / 800); const e = ease(t);
+        for (const id of keys) free[id] = [from[id][0] + (move[id][0] - from[id][0]) * e, from[id][1] + (move[id][1] - from[id][1]) * e];
+        draw(false);
+        anim = t < 1 ? requestAnimationFrame(tick) : null;
+      };
+      anim = requestAnimationFrame(tick);
+    }
+
+    function lineThrough(a, b, ray) {
+      const dx = b[0] - a[0], dy = b[1] - a[1]; const L = Math.hypot(dx, dy) || 1; const far = (g.view.x[1] - g.view.x[0] + g.view.y[1] - g.view.y[0]) * 2;
+      const u = [dx / L, dy / L];
+      return [ray ? a : [a[0] - u[0] * far, a[1] - u[1] * far], [a[0] + u[0] * far, a[1] + u[1] * far]];
+    }
+
+    function draw(enter) {
+      const P = geoPoints(g, free);
+      const ok = (p) => p && Number.isFinite(p[0]) && Number.isFinite(p[1]);
+      const focus = st.highlight.size > 0;
+      const out = svg('g'); const now = new Set();
+      for (const s of g.shapes) {
+        if (!st.visible.has(s.id)) continue;
+        const ps = s.pts.map((k) => P[k]); if (!ps.every(ok)) continue;
+        const hl = st.highlight.has(s.id);
+        const cls = 'vz-gshape' + (hl ? ' hl' : '') + (focus && !hl ? ' dim' : '') + (s.dashed ? ' dashed' : '') + (enter && !shown.has(s.id) && !reducedMotion() ? ' enter' : '');
+        const col = s.color || '#0f766e';
+        let el2 = null; let lab = null;
+        if (s.type === 'segment' || s.type === 'line' || s.type === 'ray') {
+          const [a, b] = s.type === 'segment' ? ps : lineThrough(ps[0], ps[1], s.type === 'ray');
+          el2 = svg('line', { class: cls, x1: sx(a[0]), y1: sy(a[1]), x2: sx(b[0]), y2: sy(b[1]), stroke: col, pathLength: 1 });
+          lab = [(ps[0][0] + ps[1][0]) / 2, (ps[0][1] + ps[1][1]) / 2];
+        } else if (s.type === 'polygon') {
+          el2 = svg('polygon', { class: cls + (s.fill ? ' fill' : ''), points: ps.map((p) => `${sx(p[0]).toFixed(1)},${sy(p[1]).toFixed(1)}`).join(' '), stroke: col, fill: s.fill ? col : 'none', pathLength: 1 });
+        } else if (s.type === 'angle') {
+          const [a, b, c] = ps; const r = 26;
+          const a1 = Math.atan2(a[1] - b[1], a[0] - b[0]), a2 = Math.atan2(c[1] - b[1], c[0] - b[0]);
+          let da = a2 - a1; while (da <= -Math.PI) da += 2 * Math.PI; while (da > Math.PI) da -= 2 * Math.PI;
+          const p1 = [sx(b[0]) + r * Math.cos(a1), sy(b[1]) - r * Math.sin(a1)], p2 = [sx(b[0]) + r * Math.cos(a2), sy(b[1]) - r * Math.sin(a2)];
+          el2 = svg('path', { class: cls.replace(' enter', ''), d: `M${p1[0].toFixed(1)},${p1[1].toFixed(1)} A${r},${r} 0 0 ${da > 0 ? 0 : 1} ${p2[0].toFixed(1)},${p2[1].toFixed(1)}`, stroke: col, fill: 'none' });
+          const mid = a1 + da / 2; lab = null;
+          out.append(el2); el2 = null;
+          out.append(svg('text', { class: 'vz-glabel', x: sx(b[0]) + (r + 14) * Math.cos(mid), y: sy(b[1]) - (r + 14) * Math.sin(mid) + 4, 'text-anchor': 'middle' }, s.label || `${fmt(Math.round(angleAt(a, b, c)))}°`));
+        } else {
+          const circ = s.type === 'circle' ? { c: ps[0], r: dist(ps[0], ps[1]) } : s.type === 'circumcircle' ? circumcircle(...ps) : incircle(...ps);
+          if (circ) el2 = svg('circle', { class: cls, cx: sx(circ.c[0]), cy: sy(circ.c[1]), r: circ.r * k, stroke: col, fill: 'none', pathLength: 1 });
+        }
+        if (el2) out.append(el2);
+        if (s.label && lab && s.type !== 'angle') out.append(svg('text', { class: 'vz-glabel', x: sx(lab[0]) + 6, y: sy(lab[1]) - 6 }, s.label));
+        now.add(s.id);
+      }
+      for (const p of g.points) {
+        if (!st.visible.has(p.id) || !ok(P[p.id])) continue;
+        const hl = st.highlight.has(p.id); const v = P[p.id];
+        out.append(svg('circle', { class: 'vz-gpt' + (hl ? ' hl' : '') + (p.drag ? ' drag' : ''), cx: sx(v[0]), cy: sy(v[1]), r: p.drag ? 6 : 4.5 }));
+        out.append(svg('text', { class: 'vz-ptlabel', x: sx(v[0]) + 8, y: sy(v[1]) - 8 }, p.label || p.id));
+        now.add(p.id);
+      }
+      shown = now;
+      layer.replaceChildren(out);
+      // handles are kept between redraws so focus and pointer capture survive dragging
+      for (const p of g.points) {
+        if (!p.drag) continue;
+        let h = handles.querySelector(`[data-pt="${p.id}"]`);
+        const vis = st.visible.has(p.id) && ok(P[p.id]);
+        if (!h) {
+          h = svg('circle', { class: 'vz-handle', r: 16, tabindex: '0', role: 'slider', 'data-pt': p.id });
+          h.addEventListener('pointerdown', (e) => { dragging = p.id; svgEl.setPointerCapture(e.pointerId); e.preventDefault(); });
+          h.addEventListener('keydown', (e) => {
+            const s = e.shiftKey ? 1 : (g.view.x[1] - g.view.x[0]) / 80;
+            const dmap = { ArrowLeft: [-s, 0], ArrowRight: [s, 0], ArrowUp: [0, s], ArrowDown: [0, -s] }[e.key];
+            if (!dmap) return; e.preventDefault(); e.stopPropagation();
+            free[p.id] = clampV([free[p.id][0] + dmap[0], free[p.id][1] + dmap[1]]); draw(false);
+          });
+          handles.append(h);
+        }
+        h.style.display = vis ? '' : 'none';
+        if (vis) { h.setAttribute('cx', sx(P[p.id][0])); h.setAttribute('cy', sy(P[p.id][1])); h.setAttribute('aria-label', `Точка ${p.label || p.id}: (${fmt(P[p.id][0])}; ${fmt(P[p.id][1])}). Стрілки рухають точку`); h.setAttribute('aria-valuetext', `(${fmt(P[p.id][0])}; ${fmt(P[p.id][1])})`); }
+      }
+      panel.replaceChildren(...(g.measures || []).filter((m) => st.visible.has(m.id)).map((m) => {
+        const r = geoMeasure(m, P);
+        return el('li', { class: st.highlight.has(m.id) ? 'hl' : null }, el('span', null, r.name), el('b', null, r.text));
+      }));
+    }
+  }
+
+  function mount(v, o) { return v.kind === 'model3d' ? mountModel(v, o) : v.kind === 'plot' ? mountPlot(v, o) : v.kind === 'geometry' ? mountGeometry(v, o) : mountDiagram(v, o); }
+
+  root.Visuals = { geoPoints, geoMeasure, circumcircle, incircle, mountGeometry, plotState, niceTicks, evalNode, sampleCurve, mountPlot, diagramState, modelState, sceneBounds, explodeVector, partMatrix, geometry, M, mount, mountDiagram, mountModel };
 })(typeof window !== 'undefined' ? window : globalThis);

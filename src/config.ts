@@ -14,6 +14,11 @@ export interface RoutingConfig {
   embed: string[];
   /** Чи дозволено надсилати дані навчання до хмарних конекторів. */
   allowCloud: boolean;
+  /**
+   * Чи пояснює й оцінює модель під час навчання. За замовчуванням ні: модель створює курси й візуали,
+   * а навчання за готовим курсом повністю самодостатнє.
+   */
+  learnWithModel: boolean;
 }
 
 export interface ServicesConfig {
@@ -104,7 +109,11 @@ export function validateConfig(raw: unknown): MentorConfig {
     for (const x of v as string[]) if (!ids.has(x)) errors.push(`routing.${name}: невідомий конектор «${x}»`);
     return v as string[];
   };
-  const routing: RoutingConfig = { strong: list('strong'), cheap: list('cheap'), embed: list('embed'), allowCloud: true };
+  const routing: RoutingConfig = { strong: list('strong'), cheap: list('cheap'), embed: list('embed'), allowCloud: true, learnWithModel: false };
+  if (r['learnWithModel'] !== undefined) {
+    if (typeof r['learnWithModel'] !== 'boolean') errors.push('routing.learnWithModel: true/false');
+    else routing.learnWithModel = r['learnWithModel'];
+  }
   if (r['allowCloud'] !== undefined) {
     if (typeof r['allowCloud'] !== 'boolean') errors.push('routing.allowCloud: true/false');
     else routing.allowCloud = r['allowCloud'];

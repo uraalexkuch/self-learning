@@ -119,7 +119,37 @@ export interface Plot {
 /** Parsed expressions sent to the browser, so it evaluates trees and never parses or evals text. */
 export interface PlotAst { curves: Record<string, Node>; points: Record<string, { x?: Node; y?: Node }> }
 
-export type Visual = Diagram | Model3d | Plot;
+/**
+ * An interactive geometric drawing: free points the learner drags, points built from them
+ * (midpoint, fourth vertex of a parallelogram, foot of a perpendicular, intersection),
+ * figures, and live measurements (lengths, angles, areas).
+ */
+export type GeoPoint =
+  | { id: string; x: number; y: number; drag?: boolean; label?: string }
+  | { id: string; mid: [string, string]; label?: string }
+  | { id: string; sum: [string, string, string]; label?: string }
+  | { id: string; on: [string, string]; t: number; label?: string }
+  | { id: string; foot: [string, string, string]; label?: string }
+  | { id: string; cross: [string, string, string, string]; label?: string };
+export type GeoShapeType = 'segment' | 'line' | 'ray' | 'polygon' | 'circle' | 'circumcircle' | 'incircle' | 'angle';
+export interface GeoShape { id: string; type: GeoShapeType; pts: string[]; color?: string; label?: string; dashed?: boolean; fill?: boolean }
+export type GeoMeasureType = 'length' | 'angle' | 'area' | 'perimeter';
+export interface GeoMeasure { id: string; type: GeoMeasureType; pts: string[]; label?: string }
+export interface GeoStep { title: string; text?: string; show?: string[]; highlight?: string[]; move?: Record<string, [number, number]> }
+export interface Geometry {
+  kind: 'geometry';
+  id: string;
+  title: string;
+  view: { x: [number, number]; y: [number, number] };
+  points: GeoPoint[];
+  shapes: GeoShape[];
+  measures?: GeoMeasure[];
+  steps: GeoStep[];
+}
+const GEO_SHAPES: Record<GeoShapeType, [number, number]> = { segment: [2, 2], line: [2, 2], ray: [2, 2], polygon: [3, 12], circle: [2, 2], circumcircle: [3, 3], incircle: [3, 3], angle: [3, 3] };
+const GEO_MEASURES: Record<GeoMeasureType, [number, number]> = { length: [2, 2], angle: [3, 3], area: [3, 12], perimeter: [3, 12] };
+
+export type Visual = Diagram | Model3d | Plot | Geometry;
 export type VisualSource = 'lesson' | 'content' | 'user';
 
 export const LIMITS = { nodes: 60, edges: 120, steps: 80, parts: 80, text: 2000, label: 200, coord: 100 } as const;
@@ -392,7 +422,104 @@ export function validateVisual(input: unknown): { value?: Visual; errors: string
     return { value: { kind, id: vid, title, x, y, curves, ...(params.length ? { params } : {}), ...(points.length ? { points } : {}), steps }, errors };
   }
 
-  err('kind: «diagram», «model3d» або «plot»');
+  if (kind === 'geometry') {
+    const view = isObj(input['view']) ? input['view'] : (err('view: {x: [min, max], y: [min, max]}'), {} as Record<string, unknown>);
+    const span = (v: unknown, path: string): [number, number] | undefined => {
+      if (!Array.isArray(v) || v.length !== 2) { err(`${path}: [min, max]`); return undefined; }
+      const a = num(v[0], `${path}[0]`, -1000, 1000), b = num(v[1], `${path}[1]`, -1000, 1000);
+      if (a === undefined || b === undefined) return undefined;
+      if (a >= b) { err(`${path}: min має бути менше за max`); return undefined; }
+      return [a, b];
+    };
+    const vx = span(view['x'], 'view.x'), vy = span(view['y'], 'view.y');
+    const pids = new Set<string>(); const all = new Set<string>();
+    const refs = (v: unknown, n: number, path: string): string[] | undefined => {
+      if (!Array.isArray(v) || v.length !== n || !v.every((x) => typeof x === 'string')) { err(`${path}: ${n} id точок`); return undefined; }
+      const bad = (v as string[]).filter((x) => !pids.has(x));
+      if (bad.length) { err(`${path}: невідомі або ще не визначені точки ${bad.join(', ')}`); return undefined; }
+      return v as string[];
+    };
+    const points: GeoPoint[] = [];
+    list(input['points'], 'points', 40).forEach((pt, i) => {
+      const q = `points[${i}]`;
+      if (!isObj(pt)) { err(`${q}: об’єкт`); return; }
+      const pid = id(pt['id'], `${q}.id`);
+      if (!pid) return;
+      if (pids.has(pid)) { err(`${q}.id: повтор «${pid}»`); return; }
+      const label = str(pt['label'], `${q}.label`, 40, false);
+      const lab = label ? { label } : {};
+      let out: GeoPoint | undefined;
+      if (pt['x'] !== undefined || pt['y'] !== undefined) {
+        const x = num(pt['x'], `${q}.x`, -1000, 1000), y = num(pt['y'], `${q}.y`, -1000, 1000);
+        if (x !== undefined && y !== undefined) out = { id: pid, x, y, ...(pt['drag'] === true ? { drag: true } : {}), ...lab };
+      } else if (pt['mid'] !== undefined) { const r = refs(pt['mid'], 2, `${q}.mid`); if (r) out = { id: pid, mid: r as [string, string], ...lab }; }
+      else if (pt['sum'] !== undefined) { const r = refs(pt['sum'], 3, `${q}.sum`); if (r) out = { id: pid, sum: r as [string, string, string], ...lab }; }
+      else if (pt['on'] !== undefined) {
+        const r = refs(pt['on'], 2, `${q}.on`); const t = num(pt['t'], `${q}.t`, -10, 10);
+        if (r && t !== undefined) out = { id: pid, on: r as [string, string], t, ...lab };
+      }
+      else if (pt['foot'] !== undefined) { const r = refs(pt['foot'], 3, `${q}.foot`); if (r) out = { id: pid, foot: r as [string, string, string], ...lab }; }
+      else if (pt['cross'] !== undefined) { const r = refs(pt['cross'], 4, `${q}.cross`); if (r) out = { id: pid, cross: r as [string, string, string, string], ...lab }; }
+      else err(`${q}: задайте x і y або одне з mid, sum, on (+t), foot, cross`);
+      if (out) { points.push(out); pids.add(pid); all.add(pid); }
+    });
+    if (!points.length) err('points: принаймні одна точка');
+    const shapes: GeoShape[] = [];
+    list(input['shapes'], 'shapes', 60).forEach((sh, i) => {
+      const q = `shapes[${i}]`;
+      if (!isObj(sh)) { err(`${q}: об’єкт`); return; }
+      const sid = id(sh['id'], `${q}.id`);
+      if (sid && all.has(sid)) err(`${q}.id: повтор «${sid}»`);
+      const type = sh['type'] as GeoShapeType;
+      const range = GEO_SHAPES[type];
+      if (!range) { err(`${q}.type: ${Object.keys(GEO_SHAPES).join(', ')}`); return; }
+      const pts = Array.isArray(sh['pts']) && sh['pts'].length >= range[0] && sh['pts'].length <= range[1] ? refs(sh['pts'], sh['pts'].length, `${q}.pts`) : (err(`${q}.pts: ${range[0] === range[1] ? range[0] : `${range[0]}–${range[1]}`} точок`), undefined);
+      const color = sh['color'] === undefined ? undefined : typeof sh['color'] === 'string' && COLOR_RE.test(sh['color']) ? sh['color'] : (err(`${q}.color: #rrggbb`), undefined);
+      const label = str(sh['label'], `${q}.label`, 60, false);
+      if (sid && pts) { all.add(sid); shapes.push({ id: sid, type, pts, ...(color ? { color } : {}), ...(label ? { label } : {}), ...(sh['dashed'] === true ? { dashed: true } : {}), ...(sh['fill'] === true ? { fill: true } : {}) }); }
+    });
+    const measures: GeoMeasure[] = [];
+    list(input['measures'], 'measures', 12).forEach((m, i) => {
+      const q = `measures[${i}]`;
+      if (!isObj(m)) { err(`${q}: об’єкт`); return; }
+      const mid = id(m['id'], `${q}.id`);
+      if (mid && all.has(mid)) err(`${q}.id: повтор «${mid}»`);
+      const type = m['type'] as GeoMeasureType; const range = GEO_MEASURES[type];
+      if (!range) { err(`${q}.type: ${Object.keys(GEO_MEASURES).join(', ')}`); return; }
+      const pts = Array.isArray(m['pts']) && m['pts'].length >= range[0] && m['pts'].length <= range[1] ? refs(m['pts'], m['pts'].length, `${q}.pts`) : (err(`${q}.pts: ${range[0] === range[1] ? range[0] : `${range[0]}–${range[1]}`} точок`), undefined);
+      const label = str(m['label'], `${q}.label`, 60, false);
+      if (mid && pts) { all.add(mid); measures.push({ id: mid, type, pts, ...(label ? { label } : {}) }); }
+    });
+    const rawSteps = list(input['steps'], 'steps', LIMITS.steps);
+    if (!rawSteps.length) err('steps: принаймні один крок');
+    const steps: GeoStep[] = [];
+    rawSteps.forEach((st, i) => {
+      const q = `steps[${i}]`;
+      if (!isObj(st)) { err(`${q}: об’єкт`); return; }
+      const out: GeoStep = { title: str(st['title'], `${q}.title`) ?? '' };
+      const text = str(st['text'], `${q}.text`, LIMITS.text, false); if (text) out.text = text;
+      for (const k of ['show', 'highlight'] as const) { const v = idList(st[k], `${q}.${k}`, all); if (v?.length) out[k] = v; }
+      if (st['move'] !== undefined) {
+        if (!isObj(st['move'])) err(`${q}.move: {точка: [x, y]}`);
+        else {
+          const move: Record<string, [number, number]> = {};
+          for (const [k, v] of Object.entries(st['move'])) {
+            const pt = points.find((o) => o.id === k);
+            if (!pt || !('x' in pt)) { err(`${q}.move: «${k}» не вільна точка`); continue; }
+            if (!Array.isArray(v) || v.length !== 2) { err(`${q}.move.${k}: [x, y]`); continue; }
+            const x = num(v[0], `${q}.move.${k}[0]`, -1000, 1000), y = num(v[1], `${q}.move.${k}[1]`, -1000, 1000);
+            if (x !== undefined && y !== undefined) move[k] = [x, y];
+          }
+          if (Object.keys(move).length) out.move = move;
+        }
+      }
+      steps.push(out);
+    });
+    if (errors.length || !vid || !title || !vx || !vy) return { errors: errors.length ? errors : ['id і title обов’язкові'] };
+    return { value: { kind, id: vid, title, view: { x: vx, y: vy }, points, shapes, ...(measures.length ? { measures } : {}), steps }, errors };
+  }
+
+  err('kind: «diagram», «model3d», «plot» або «geometry»');
   return { errors };
 }
 

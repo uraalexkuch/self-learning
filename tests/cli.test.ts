@@ -107,7 +107,7 @@ test('serve: справжній запуск, відповідає на /api/sta
   });
   try {
     const st = await (await fetch(url + '/api/status')).json() as any;
-    assert.equal(st.allowCloud, false); assert.equal(st.connectors[0].id, 'ollama');
+    assert.equal(st.allowCloud, false); assert.equal(st.admin, false); assert.equal(st.connectors, undefined, 'learner mode: no connection details');
     assert.equal((await fetch(url + '/')).status, 200);
   } finally {
     const code = await new Promise<number | null>((r) => { ch.on('close', r); ch.kill('SIGINT'); });

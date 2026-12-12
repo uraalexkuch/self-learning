@@ -1,7 +1,7 @@
 'use strict';
 /* Наставник: клієнт без залежностей. Увесь текст моделі виводиться через textContent (без innerHTML). */
 
-const state = { status: null, guide: null, progress: null, sessions: [], session: null, feedback: null, notice: null, error: null, busy: false, live: null, tab: 'path', skipProbe: false, askOpen: false, ask: { busy: false, answer: null, sources: [], live: null, error: null, q: '' }, drafts: {}, page: null, visualCache: {}, courses: { list: [], active: null, busy: false, message: '', error: '', confirm: '' }, vz: { lessonId: '', list: [], json: '', errors: [], busy: false, genPrompt: '', genKind: 'diagram', genError: '', message: '' } };
+const state = { status: null, guide: null, progress: null, sessions: [], session: null, feedback: null, notice: null, error: null, busy: false, live: null, tab: 'path', skipProbe: false, askOpen: false, ask: { busy: false, answer: null, sources: [], live: null, error: null, q: '' }, drafts: {}, page: null, visualCache: {}, courses: { list: [], active: null, busy: false, message: '', error: '', confirm: '' }, build: { source: null, form: {}, job: null, busy: false, error: '' }, vz: { lessonId: '', list: [], json: '', errors: [], busy: false, genPrompt: '', genKind: 'diagram', genError: '', message: '' } };
 
 /* ───────── утиліти ───────── */
 
@@ -158,11 +158,19 @@ function renderTop() {
     h('button', { class: 'brand', onclick: () => leave(), 'aria-label': 'На головну' }, h('img', { src: '/favicon.svg', alt: '' }), 'Наставник'),
     s && h('button', { class: 'course-btn', onclick: openCourses, 'aria-current': state.page === 'courses' ? 'page' : null, title: 'Курси: вибір, імпорт, видалення' }, s.course ? s.course.title : 'Курс не додано', h('span', { 'aria-hidden': 'true' }, ' ▾')),
     h('span', { class: 'spacer' }),
-    s && h('span', { class: 'pill ' + (s.mode === 'model' ? 'model' : 'offline'), title: s.mode === 'model' ? 'Пояснення й оцінювання виконує модель' : 'Модель не підключена: матеріал уроків, оцінка за збігом понять' }, s.mode === 'model' ? '● модель підключена' : '○ без моделі'),
-    s && h('span', { class: 'pill ' + (s.allowCloud ? 'cloud' : 'local'), title: s.allowCloud ? 'Дані навчання можуть надсилатись у хмарні API' : 'Дані не залишають ваш комп’ютер' }, s.allowCloud ? 'хмара дозволена' : 'приватно'),
-    s && s.course ? h('button', { onclick: () => openVisuals(), 'aria-current': state.page === 'visuals' ? 'page' : null }, 'Візуали') : null,
-    h('button', { onclick: openSettings }, 'Підключення'),
+    s && s.admin && h('span', { class: 'pill ' + (s.mode === 'model' ? 'model' : 'offline'), title: s.mode === 'model' ? 'Під час навчання пояснює й оцінює модель' : 'Навчання повністю за матеріалом курсу, без моделі' + (s.authoring ? '; модель підключена для створення курсів і візуалів' : '') }, s.mode === 'model' ? '● навчання з моделлю' : '○ навчання без моделі'),
+    s && s.admin && h('span', { class: 'pill ' + (s.allowCloud ? 'cloud' : 'local'), title: s.allowCloud ? 'Дані навчання можуть надсилатись у хмарні API' : 'Дані не залишають ваш комп’ютер' }, s.allowCloud ? 'хмара дозволена' : 'приватно'),
+    s && s.admin && s.course ? h('button', { onclick: () => openVisuals(), 'aria-current': state.page === 'visuals' ? 'page' : null }, 'Візуали') : null,
+    s && s.admin ? h('button', { onclick: openSettings }, 'Підключення') : null,
   ].filter(Boolean));
+}
+
+/** «Джерело: автори, «назва», рік · § 1, п. 2, с. 16–25»: authorship is always visible next to the material. */
+function citation(src) { return src ? [src.authors, '«' + src.title + '»', src.year, src.publisher].filter(Boolean).join(', ') : ''; }
+function sourceLine(lessonId) {
+  const g = state.guide; if (!g || !g.course || !g.course.source) return null;
+  const l = g.lessons.find((x) => x.id === lessonId);
+  return h('p', { class: 'source-line small muted' }, 'Джерело: ', citation(g.course.source), l && l.src ? ' · ' + l.src : '');
 }
 
 function errorBox() { return state.error && h('div', { class: 'error', role: 'alert' }, state.error); }
@@ -355,7 +363,7 @@ function predictView(t) {
 function explainView(t) {
   const key = 'u:' + t.lessonId + t.beat; const clar = h('input', { type: 'text', placeholder: 'Що саме незрозуміло? (необов’язково)', 'aria-label': 'Що саме незрозуміло', value: state.drafts[key] || '', oninput: (e) => { state.drafts[key] = e.target.value; } });
   const last = t.beat + 1 >= t.beats;
-  return h('div', { class: 'card' }, h('div', { class: 'meta' }, h('b', null, `Урок ${t.n} із ${t.of}`), '· ', t.title, h('span', { class: 'pill' }, `частина ${t.beat + 1}/${t.beats}`)), md(t.markdown), lessonVisuals(t),
+  return h('div', { class: 'card' }, h('div', { class: 'meta' }, h('b', null, `Урок ${t.n} із ${t.of}`), '· ', t.title, h('span', { class: 'pill' }, `частина ${t.beat + 1}/${t.beats}`)), md(t.markdown), lessonVisuals(t), sourceLine(t.lessonId),
     h('div', { class: 'row', style: 'margin-top:.8rem' }, h('button', { class: 'primary', 'data-autofocus': true, onclick: () => step({ ack: 'ok' }) }, last ? 'Зрозуміло — перевірити' : 'Зрозуміло — далі')),
     t.canRetry ? h('div', { class: 'row', style: 'margin-top:.6rem' }, h('div', { style: 'flex:1;min-width:220px' }, clar), h('button', { onclick: () => { const v = clar.value.trim(); state.drafts[key] = ''; step(v ? { ack: 'unclear', text: v } : { ack: 'unclear' }); } }, 'Поясніть інакше')) : null);
 }
@@ -431,6 +439,7 @@ function renderSettings(dlg, ui) {
   const strong = new Set(routing.strong), cheap = new Set(routing.cheap), embed = new Set(routing.embed);
 
   const allowBox = h('input', { type: 'checkbox', checked: allow, id: 'allow', onchange: (e) => { allow = e.target.checked; } });
+  const learnBox = h('input', { type: 'checkbox', checked: !!routing.learnWithModel, id: 'learn-model', onchange: (e) => { state.status.routing.learnWithModel = e.target.checked; } });
   const rows = order.map((id, idx) => {
     const c = byId.get(id);
     const cb = (set, label) => h('label', null, h('input', { type: 'checkbox', checked: set.has(id), onchange: (e) => { e.target.checked ? set.add(id) : set.delete(id); } }), label);
@@ -448,19 +457,21 @@ function renderSettings(dlg, ui) {
 
   dlg.replaceChildren(...[
     h('div', { class: 'row' }, h('h2', { id: 'settings-title', style: 'margin:0' }, 'Підключення моделей'), h('span', { class: 'spacer' }), h('button', { onclick: () => dlg.close() }, 'Закрити')),
+    h('div', { class: 'card' }, h('label', { class: 'row', htmlFor: 'learn-model' }, learnBox, h('b', null, 'Модель пояснює й оцінює під час навчання')),
+      h('p', { class: 'small muted', style: 'margin:.4rem 0 0' }, 'Вимкнено (типово): модель лише створює курси й візуали, а навчання за готовим курсом повністю самодостатнє: пояснення, вправи й перевірка відповідей працюють без моделі.')),
     h('div', { class: 'card' }, h('label', { class: 'row', htmlFor: 'allow' }, allowBox, h('b', null, 'Дозволити надсилати дані навчання в хмарні API')),
       h('p', { class: 'small muted', style: 'margin:.4rem 0 0' }, 'Вимкнено: відповіді, питання й уривки курсу ніколи не залишають ваш комп’ютер; хмарні конектори не використовуються й навіть не перевіряються. Ввімкнено: запити йдуть до конекторів у порядку списку; локальні й хмарні можна комбінувати (наприклад, локальна модель основна, хмарна запасна).')),
     h('p', { class: 'small muted' }, 'Порядок у списку = пріоритет. Запасний конектор вмикається лише якщо попередній недоступний до початку відповіді; частину відповіді від однієї моделі з іншою не зшиваємо.'),
     rows,
     h('h3', null, 'Сервіси'), svc('Qdrant (векторний пошук)', s.services.qdrant, 'Додайте services.qdrant у config.json; без нього працює лексичний пошук.'), svc('Whisper (голос)', s.services.whisper, 'Додайте services.whisper у config.json.'),
     ui.msg ? h('div', { class: ui.msg.ok ? 'notice' : 'error', role: 'status', style: 'margin-top:12px' }, ui.msg.text) : null,
-    h('div', { class: 'row', style: 'margin-top:14px' }, h('button', { class: 'primary', onclick: async () => { try { state.status = await api('POST', '/api/routing', { strong: order.filter((i) => strong.has(i)), cheap: order.filter((i) => cheap.has(i)), embed: order.filter((i) => embed.has(i)), allowCloud: allowBox.checked }); ui.msg = { ok: true, text: 'Збережено.' }; renderTop(); } catch (e) { ui.msg = { ok: false, text: e.message }; } renderSettings(dlg, ui); } }, 'Зберегти'), h('span', { class: 'small muted' }, 'Ключі API задаються змінними середовища або командою «mentor key set <id>»: в інтерфейсі вони не вводяться й не показуються.')),
+    h('div', { class: 'row', style: 'margin-top:14px' }, h('button', { class: 'primary', onclick: async () => { try { state.status = await api('POST', '/api/routing', { strong: order.filter((i) => strong.has(i)), cheap: order.filter((i) => cheap.has(i)), embed: order.filter((i) => embed.has(i)), allowCloud: allowBox.checked, learnWithModel: learnBox.checked }); ui.msg = { ok: true, text: 'Збережено.' }; renderTop(); } catch (e) { ui.msg = { ok: false, text: e.message }; } renderSettings(dlg, ui); } }, 'Зберегти'), h('span', { class: 'small muted' }, 'Ключі API задаються змінними середовища або командою «mentor key set <id>»: в інтерфейсі вони не вводяться й не показуються.')),
   ].flat().filter(Boolean));
 }
 function move(arr, i, d) { const j = i + d; if (j < 0 || j >= arr.length) return; [arr[i], arr[j]] = [arr[j], arr[i]]; }
 /* Перерисовка з урахуванням незбережених змін: переносимо вибір у «status», не чіпаючи сервер */
 function commit(dlg, ui, order, strong, cheap, embed, allow) {
-  state.status = { ...state.status, routing: { strong: order.filter((i) => strong.has(i)), cheap: order.filter((i) => cheap.has(i)), embed: order.filter((i) => embed.has(i)), allowCloud: allow() } };
+  state.status = { ...state.status, routing: { ...state.status.routing, strong: order.filter((i) => strong.has(i)), cheap: order.filter((i) => cheap.has(i)), embed: order.filter((i) => embed.has(i)), allowCloud: allow() } };
   renderSettings(dlg, ui);
 }
 
@@ -511,7 +522,7 @@ async function refreshVisualList() {
   if (state.page === 'visuals') render();
 }
 
-function kindName(k) { return k === 'model3d' ? '3D-макет' : k === 'plot' ? 'Графік' : 'Схема'; }
+function kindName(k) { return { model3d: '3D-макет', plot: 'Графік', geometry: 'Креслення' }[k] || 'Схема'; }
 function sourceName(s) { return { lesson: 'з уроку', content: 'вбудований', user: 'ваш' }[s] || s; }
 
 function editJson(v) {
@@ -577,7 +588,7 @@ async function paintPreview() {
 }
 
 function visualsPage() {
-  const g = state.guide; const vz = state.vz; const modelOn = state.status && state.status.mode === 'model';
+  const g = state.guide; const vz = state.vz; const modelOn = state.status && state.status.authoring;
   if (!g) return h('p', { class: 'muted' }, 'Завантаження…');
   const counts = g.visuals || {};
   const select = h('select', { id: 'vz-lesson', 'aria-label': 'Урок', onchange: (e) => { vz.lessonId = e.target.value; vz.list = []; render(); refreshVisualList(); } },
@@ -596,11 +607,11 @@ function visualsPage() {
       vz.list.length ? h('div', { class: 'vz-list' }, rows) : h('p', { class: 'muted small' }, 'Для цього уроку ще немає візуалів. Створіть перший із шаблону або згенеруйте.')),
     h('div', { class: 'card' },
       h('h2', { style: 'margin-top:0' }, 'Створити'),
-      h('div', { class: 'row' }, h('button', { onclick: () => newFromTemplate('diagram') }, 'Нова схема з шаблону'), h('button', { onclick: () => newFromTemplate('model3d') }, 'Новий 3D-макет з шаблону'), h('button', { onclick: () => newFromTemplate('plot') }, 'Новий графік з шаблону')),
+      h('div', { class: 'row' }, h('button', { onclick: () => newFromTemplate('diagram') }, 'Нова схема з шаблону'), h('button', { onclick: () => newFromTemplate('model3d') }, 'Новий 3D-макет з шаблону'), h('button', { onclick: () => newFromTemplate('plot') }, 'Новий графік з шаблону'), h('button', { onclick: () => newFromTemplate('geometry') }, 'Нове креслення з шаблону')),
       h('div', { class: 'vz-gen' },
         h('label', { class: 'field' }, h('span', null, 'Опис для генерації'), h('textarea', { rows: 3, placeholder: 'Наприклад: як працює серце, по камерах і клапанах', value: vz.genPrompt, oninput: (e) => { vz.genPrompt = e.target.value; } })),
         h('div', { class: 'row' },
-          h('select', { 'aria-label': 'Тип візуалу', onchange: (e) => { vz.genKind = e.target.value; } }, h('option', { value: 'diagram', selected: vz.genKind === 'diagram' }, 'Схема'), h('option', { value: 'model3d', selected: vz.genKind === 'model3d' }, '3D-макет'), h('option', { value: 'plot', selected: vz.genKind === 'plot' }, 'Графік функції')),
+          h('select', { 'aria-label': 'Тип візуалу', onchange: (e) => { vz.genKind = e.target.value; } }, h('option', { value: 'diagram', selected: vz.genKind === 'diagram' }, 'Схема'), h('option', { value: 'model3d', selected: vz.genKind === 'model3d' }, '3D-макет'), h('option', { value: 'plot', selected: vz.genKind === 'plot' }, 'Графік функції'), h('option', { value: 'geometry', selected: vz.genKind === 'geometry' }, 'Геометричне креслення')),
           h('button', { class: 'primary', disabled: vz.busy || !modelOn, onclick: generate }, vz.busy ? 'Генерую…' : 'Згенерувати'),
           !modelOn ? h('span', { class: 'muted small' }, 'Генерація потребує підключеної моделі («Підключення»). Шаблони працюють і без неї.') : null),
         vz.genError ? h('div', { class: 'error', role: 'alert' }, vz.genError) : null)),
@@ -651,6 +662,89 @@ async function courseAction(id, action) {
   c.busy = false; c.confirm = ''; render();
 }
 
+/* ───────── курс із підручника ───────── */
+
+async function uploadSource(file) {
+  const b = state.build; b.error = ''; b.job = null;
+  if (file.size > 150 * 1024 * 1024) { b.error = 'Файл завеликий: до 150 МБ.'; render(); return; }
+  b.busy = true; render();
+  try {
+    const r = await fetch('/api/sources', { method: 'POST', headers: { 'content-type': /\.pdf$/i.test(file.name) ? 'application/pdf' : 'text/plain', 'x-file-name': encodeURIComponent(file.name) }, body: file });
+    const j = await r.json().catch(() => null);
+    if (!r.ok) throw new Error((j && j.error && j.error.message) || `Помилка ${r.status}`);
+    b.source = j;
+    b.form = { title: j.guess.title || '', authors: j.guess.authors || '', year: j.guess.year || '', publisher: '', courseTitle: '', mode: state.status && state.status.authoring ? 'full' : 'skeleton' };
+  } catch (e) { b.error = 'Не вдалося прочитати файл. ' + e.message; }
+  b.busy = false; render();
+}
+
+async function startBuild() {
+  const b = state.build; const f = b.form;
+  if (!f.title.trim()) { b.error = 'Вкажіть назву джерела: курс завжди зберігає посилання на нього.'; render(); document.getElementById('bf-title')?.focus(); return; }
+  b.error = ''; b.busy = true; render();
+  try {
+    b.job = await api('POST', '/api/courses/build', { sourceId: b.source.id, mode: f.mode, ...(f.courseTitle.trim() ? { title: f.courseTitle.trim() } : {}), source: { title: f.title, authors: f.authors, year: f.year, publisher: f.publisher } });
+    pollBuild();
+  } catch (e) { b.error = e.message; }
+  b.busy = false; render();
+}
+
+async function pollBuild() {
+  const b = state.build;
+  while (b.job && b.job.state === 'running') {
+    await new Promise((r) => setTimeout(r, 1000));
+    try { b.job = await api('GET', '/api/courses/build/' + b.job.id); } catch (e) { b.error = e.message; break; }
+    if (state.page === 'courses') render(true);
+  }
+  if (b.job && b.job.state === 'done') { await loadCourseData(); if (state.page === 'courses') render(true); }
+}
+
+function field(id, label, key, opts = {}) {
+  const b = state.build;
+  return h('label', { class: 'field', for: id }, h('span', null, label, opts.required ? h('span', { class: 'req', 'aria-hidden': 'true' }, ' *') : null),
+    h('input', { id, type: 'text', value: b.form[key] || '', required: !!opts.required, maxLength: opts.max || 200, placeholder: opts.placeholder || '', oninput: (e) => { b.form[key] = e.target.value; } }));
+}
+
+function buildCard() {
+  const b = state.build; const s = state.status || {};
+  const head = [h('h2', { style: 'margin-top:0' }, 'Створити курс із підручника'),
+    h('p', { class: 'muted small' }, 'Завантажте підручник (PDF із текстом або .txt). Наставник знайде зміст і поділить матеріал на уроки. Модель напише пояснення своїми словами, вправи з перевіреними відповідями й інтерактивні графіки та креслення. Далі навчання за курсом іде без моделі. Файл лишається на цьому комп’ютері, а курс завжди зберігає посилання на джерело.')];
+  const err = b.error ? h('div', { class: 'error pre', role: 'alert' }, b.error) : null;
+  const j = b.job;
+  if (j) {
+    const pct = j.progress.total ? Math.round((j.progress.done / j.progress.total) * 100) : 0;
+    const body = j.state === 'running'
+      ? [h('p', null, h('b', null, j.mode === 'full' ? 'Модель пише курс…' : 'Створюю каркас…'), ' ', j.progress.total ? `${j.progress.done} з ${j.progress.total} уроків` : ''),
+        h('progress', { max: 100, value: pct, 'aria-label': 'Готовність курсу' }), h('p', { class: 'small muted' }, j.progress.current || ''),
+        h('button', { class: 'ghost', onclick: async () => { try { b.job = await api('POST', '/api/courses/build/' + j.id + '/cancel', {}); } catch (e) { b.error = e.message; } render(); } }, 'Скасувати')]
+      : j.state === 'done'
+        ? [h('div', { class: 'notice', role: 'status' }, `Курс створено: уроків ${j.report.lessons} (написано ${j.report.written}, каркас ${j.report.skeleton}), вправ ${j.report.exercises}, візуалів ${j.report.visuals}.`),
+          j.report.droppedExercises || j.report.unverifiedExercises ? h('p', { class: 'small muted' }, `Відкинуто вправ із хибною відповіддю: ${j.report.droppedExercises}. Вправ, відповідь яких не вдалося перевірити автоматично: ${j.report.unverifiedExercises} — перегляньте їх.`) : null,
+          h('div', { class: 'row' }, state.courses.active === j.courseId ? null : h('button', { class: 'primary', onclick: () => courseAction(j.courseId, 'select') }, 'Зробити активним'), h('button', { class: 'ghost', onclick: () => { b.job = null; b.source = null; render(); } }, 'Інший підручник'))]
+        : [h('div', { class: 'error', role: 'alert' }, (j.state === 'cancelled' ? 'Скасовано. ' : 'Не вдалося. ') + (j.error || '')), h('button', { onclick: () => { b.job = null; render(); } }, 'Назад')];
+    const warn = j.progress.warnings && j.progress.warnings.length ? h('details', { class: 'small' }, h('summary', null, `Зауваження (${j.progress.warnings.length})`), h('ul', null, j.progress.warnings.map((w) => h('li', null, w)))) : null;
+    return h('div', { class: 'card' }, head, err, body, warn);
+  }
+  if (!b.source) {
+    const input = h('input', { type: 'file', accept: '.pdf,.txt,.md,application/pdf,text/plain', class: 'visually-hidden', tabIndex: -1, 'aria-hidden': 'true', onchange: (e) => { const f = e.target.files && e.target.files[0]; if (f) uploadSource(f); e.target.value = ''; } });
+    return h('div', { class: 'card' }, head, err, input, h('button', { class: 'primary', disabled: b.busy, onclick: () => input.click() }, b.busy ? 'Читаю підручник…' : 'Завантажити підручник'));
+  }
+  const src = b.source; const n = src.chapters.reduce((k, c) => k + c.lessons.length, 0);
+  const f = b.form;
+  const mode = (v, label, hint, disabled) => h('label', { class: 'radio' + (disabled ? ' disabled' : '') }, h('input', { type: 'radio', name: 'bmode', value: v, checked: f.mode === v, disabled, onchange: () => { f.mode = v; render(true); } }), h('span', null, h('b', null, label), h('span', { class: 'muted small' }, ' ' + hint)));
+  return h('div', { class: 'card' }, head, err,
+    h('p', null, h('b', null, src.file), ` · ${src.pages} стор. · `, src.fromToc ? `за змістом: розділів ${src.chapters.length}, уроків ${n}` : `змісту не знайдено: ${n} частин`),
+    h('details', { class: 'small' }, h('summary', null, 'Структура майбутнього курсу'), src.chapters.map((c) => h('div', null, h('b', null, c.t), h('ul', null, c.lessons.map((l) => h('li', null, l.src)))))),
+    h('h3', null, 'Джерело'),
+    h('p', { class: 'muted small' }, 'Перевірте й доповніть: ці дані показуються в курсі поруч із матеріалом.'),
+    h('div', { class: 'form-grid' }, field('bf-title', 'Назва джерела', 'title', { required: true }), field('bf-authors', 'Автори', 'authors', { placeholder: 'Прізвище І. Б.' }), field('bf-year', 'Рік', 'year', { max: 20 }), field('bf-publisher', 'Видавництво', 'publisher'), field('bf-course', 'Назва курсу (необов’язково)', 'courseTitle', { max: 120 })),
+    h('h3', null, 'Як створити'),
+    h('div', { class: 'radios' },
+      mode('full', 'Повний курс', s.authoring ? 'модель пише уроки, вправи й візуали' : '(потрібна модель: підключіть її в «Підключення»)', !s.authoring),
+      mode('skeleton', 'Каркас за змістом', 'без моделі: уроки відсилають до сторінок підручника', false)),
+    h('div', { class: 'row', style: 'margin-top:1rem' }, h('button', { class: 'primary', disabled: b.busy, onclick: startBuild }, 'Створити курс'), h('button', { class: 'ghost', onclick: () => { b.source = null; b.error = ''; render(); } }, 'Інший файл')));
+}
+
 function formatHint() {
   return h('p', { class: 'muted small' }, 'Курс імпортується одним JSON-файлом: опис курсу, уроки з кроками пояснення, питання, граф передумов і за бажанням візуали. Формат описано в docs/course-format.md, готовий приклад: docs/course-example.json.');
 }
@@ -668,7 +762,8 @@ function coursesPage() {
   const c = state.courses;
   const rows = c.list.map((k) => h('div', { class: 'vz-row' },
     h('div', null, h('div', { class: 'vz-row-main' }, h('b', null, k.title), k.active ? h('span', { class: 'pill model' }, 'активний') : null, h('span', { class: 'muted small' }, `уроків: ${k.lessons} · ${k.id}`)),
-      k.description ? h('p', { class: 'muted small course-desc' }, k.description) : null),
+      k.description ? h('p', { class: 'muted small course-desc' }, k.description) : null,
+      k.source ? h('p', { class: 'small source-line' }, 'Джерело: ', citation(k.source), k.source.note ? h('span', { class: 'muted' }, ' — ' + k.source.note) : null) : null),
     h('div', { class: 'row' },
       k.active ? null : h('button', { disabled: c.busy, onclick: () => courseAction(k.id, 'select') }, 'Зробити активним'),
       c.confirm === k.id
@@ -680,6 +775,7 @@ function coursesPage() {
     c.message ? h('div', { class: 'notice', role: 'status' }, c.message) : null,
     c.error ? h('div', { class: 'error pre', role: 'alert' }, c.error) : null,
     h('div', { class: 'card' }, c.list.length ? h('div', { class: 'vz-list' }, rows) : h('p', { class: 'muted small' }, 'Курсів ще немає.')),
+    state.status && state.status.admin ? buildCard() : null,
     h('div', { class: 'card' }, h('h2', { style: 'margin-top:0' }, 'Імпорт'), importPicker('Імпортувати курс із файлу'), formatHint()),
     h('button', { class: 'link', onclick: leave }, '← Повернутися до навчання'));
 }

@@ -2,7 +2,7 @@ import type { ChatMessage } from '../connectors/types.js';
 import type { Lesson } from '../content/guide.js';
 import { stripMd } from '../content/guide.js';
 import { validateVisual, type Visual } from '../content/visual.js';
-import { diagramTemplate, modelTemplate, plotTemplate } from '../content/visual-examples.js';
+import { diagramTemplate, geometryTemplate, modelTemplate, plotTemplate } from '../content/visual-examples.js';
 import { askJson, type Llm } from './llm.js';
 import { MentorError } from '../util/errors.js';
 
@@ -35,12 +35,22 @@ const PLOT_SCHEMA = `Графік функцій (kind "plot"):
  "steps":[{"title":"…","text":"…","show":[…],"highlight":[…],"set":{"<параметр>":значення}}]}
 Вирази: числа, x, параметри, + - * / ^, sqrt(), abs(), |…|, неявне множення (2x, 4q). Параметри роблять графік інтерактивним: учень рухає повзунок, а кроки з "set" плавно переводять його до потрібного значення. До 4 параметрів, до 12 кривих.`;
 
-const SCHEMAS = { diagram: DIAGRAM_SCHEMA, model3d: MODEL_SCHEMA, plot: PLOT_SCHEMA };
-const EXAMPLES = { diagram: diagramTemplate, model3d: modelTemplate, plot: plotTemplate };
+const GEOMETRY_SCHEMA = `Геометричне креслення (kind "geometry"):
+{"kind":"geometry","id":"латиниця-до-40","title":"…","view":{"x":[min,max],"y":[min,max]},
+ "points":[ вільна: {"id":"A","x":…,"y":…,"drag":true} | середина: {"id":"M","mid":["A","B"]} | четверта вершина паралелограма: {"id":"C","sum":["B","A","D"]} (C = B − A + D)
+   | на прямій: {"id":"K","on":["A","B"],"t":0.3} | основа перпендикуляра з P на AB: {"id":"H","foot":["P","A","B"]} | перетин прямих AB і CD: {"id":"O","cross":["A","B","C","D"]} ],
+ "shapes":[{"id":"…","type":"segment|line|ray|polygon|circle|circumcircle|incircle|angle","pts":[точки],"color":"#rrggbb","label":"…","dashed":true,"fill":true}],
+ "measures":[{"id":"…","type":"length|angle|area|perimeter","pts":[точки],"label":"…"}],
+ "steps":[{"title":"…","text":"…","show":[id],"highlight":[id],"move":{"A":[x,y]}}]}
+Точку можна посилати лише на точки, оголошені вище. circle: [центр, точка на колі]; angle: [A, вершина, C]. Позначай "drag": true точки, які учень має рухати, щоб переконатися у властивості; виміри показують, що лишається незмінним.`;
+
+export const SCHEMAS = { diagram: DIAGRAM_SCHEMA, model3d: MODEL_SCHEMA, plot: PLOT_SCHEMA, geometry: GEOMETRY_SCHEMA };
+const EXAMPLES = { diagram: diagramTemplate, model3d: modelTemplate, plot: plotTemplate, geometry: geometryTemplate };
 const GOALS = {
   diagram: 'покрокову інтерактивну схему',
   model3d: '3D-макет для розбирання «як це працює»',
   plot: 'інтерактивний графік з повзунками параметрів і кроками, що їх змінюють (останній крок — «Спробуйте самі»)',
+  geometry: 'інтерактивне геометричне креслення з точками, які учень перетягує, і вимірами, що показують властивість (останній крок — «Спробуйте самі»)',
 };
 export type GenKind = keyof typeof SCHEMAS;
 export const GEN_KINDS = Object.keys(SCHEMAS) as GenKind[];

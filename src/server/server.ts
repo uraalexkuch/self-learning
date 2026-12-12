@@ -8,7 +8,7 @@ import type { Goal } from '../learn/planner.js';
 import type { Input, StartGoal } from '../learn/tutor.js';
 import { MentorError, errMessage } from '../util/errors.js';
 import { forClient, validateVisual } from '../content/visual.js';
-import { diagramTemplate, modelTemplate, plotTemplate } from '../content/visual-examples.js';
+import { diagramTemplate, geometryTemplate, modelTemplate, plotTemplate } from '../content/visual-examples.js';
 import { GEN_KINDS, generateVisual, type GenKind } from '../learn/visual-gen.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -17,6 +17,15 @@ export const uiDir = join(here, '..', '..', 'ui');
 const JSON_LIMIT = 256 * 1024;
 const AUDIO_LIMIT = 25 * 1024 * 1024;
 const COURSE_LIMIT = 20 * 1024 * 1024;
+
+/** Connections, routing, visuals editing, textbook sources and course builds: developer mode only. Courses themselves are the learner's. */
+export function isAdminRoute(method: string, path: string): boolean {
+  if (/^\/api\/(sources|routing|connectors)(\/|$)/.test(path)) return true;
+  if (/^\/api\/courses\/build(\/|$)/.test(path)) return true;
+  if (path === '/api/visuals/templates') return true;
+  return method !== 'GET' && method !== 'HEAD' && path.startsWith('/api/visuals/');
+}
+const SOURCE_LIMIT = 150 * 1024 * 1024;
 const SESSION_RE = /^[a-z0-9-]{6,64}$/;
 
 export interface ServeOptions { host?: string; port?: number; /** додаткові дозволені значення заголовка Host (без порту) */ allowHosts?: string[] }
@@ -31,7 +40,7 @@ const STATIC: Record<string, { file: string; type: string }> = {
 
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; media-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
-const HTTP_STATUS: Record<string, number> = { bad_request: 400, auth: 502, not_found: 404, rate_limit: 429, unavailable: 503, config: 500, timeout: 504, network: 502, server: 502, protocol: 502, aborted: 499 };
+const HTTP_STATUS: Record<string, number> = { bad_request: 400, auth: 502, not_found: 404, rate_limit: 429, unavailable: 503, config: 500, timeout: 504, network: 502, server: 502, protocol: 502, aborted: 499, conflict: 409 };
 
 class HttpError extends Error { constructor(readonly status: number, readonly code: string, message: string) { super(message); } }
 
@@ -183,26 +192,52 @@ export function createMentorServer(app: App, o: ServeOptions = {}): Server {
       return;
     }
     if (!path.startsWith('/api/')) throw new HttpError(404, 'not_found', 'Не знайдено');
+    // developer-only endpoints do not exist for a learner
+    if (!app.admin && isAdminRoute(method, path)) throw new HttpError(404, 'not_found', 'Не знайдено');
 
     let m: RegExpMatchArray | null;
     if (method === 'GET') {
-      if (path === '/api/status') return sendJson(res, 200, app.status());
+      if (path === '/api/status') return sendJson(res, 200, app.clientStatus());
       if (path === '/api/guide') return sendJson(res, 200, app.guideIndex());
       if (path === '/api/courses') return sendJson(res, 200, { courses: app.listCourses(), active: app.courseId });
       if (path === '/api/progress') return sendJson(res, 200, app.tutor.progress());
       if (path === '/api/sessions') return sendJson(res, 200, { sessions: app.store.listSessions().sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 30) });
-      if (path === '/api/visuals/templates') return sendJson(res, 200, { diagram: diagramTemplate, model3d: modelTemplate, plot: plotTemplate });
+      if (path === '/api/visuals/templates') return sendJson(res, 200, { diagram: diagramTemplate, model3d: modelTemplate, plot: plotTemplate, geometry: geometryTemplate });
       if ((m = path.match(/^\/api\/visuals\/([a-z0-9-]{1,60})$/))) return sendJson(res, 200, { lessonId: m[1], visuals: app.visuals.list(m[1]!).map((x) => ({ ...x, visual: forClient(x.visual) })) });
       if ((m = path.match(/^\/api\/session\/([^/]+)$/))) {
         const r = app.tutor.current(sessionId(m));
         if (!r) throw new HttpError(404, 'not_found', 'Сесію не знайдено');
         return sendJson(res, 200, r);
       }
+      if ((m = path.match(/^\/api\/sources\/([0-9a-f]{64})$/))) return sendJson(res, 200, await app.builds.info(m[1]!));
+      if ((m = path.match(/^\/api\/courses\/build\/([0-9a-f-]{36})$/))) return sendJson(res, 200, app.builds.get(m[1]!));
       throw new HttpError(404, 'not_found', 'Не знайдено');
     }
 
     if (method !== 'POST') throw new HttpError(405, 'method_not_allowed', 'Метод не підтримується');
 
+    if (path === '/api/sources') {
+      // raw file upload: the textbook stays on this computer, in <home>/sources/
+      const ct = (req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
+      if (!['application/pdf', 'text/plain', 'text/markdown', 'application/octet-stream'].includes(ct)) throw new HttpError(415, 'unsupported_media', 'Потрібен PDF або текстовий файл');
+      let name = 'source';
+      try { name = decodeURIComponent(String(req.headers['x-file-name'] ?? 'source')).replace(/[\\/]/g, '_').slice(0, 200); } catch { /* keep default */ }
+      return sendJson(res, 200, await app.builds.addSource(await body(req, SOURCE_LIMIT), name));
+    }
+    if (path === '/api/courses/build') {
+      const j = await jsonBody(req);
+      const src = j['source'];
+      if (typeof j['sourceId'] !== 'string') throw new HttpError(400, 'bad_request', 'sourceId: завантажте джерело');
+      if (!src || typeof src !== 'object' || typeof (src as Record<string, unknown>)['title'] !== 'string') throw new HttpError(400, 'bad_request', 'source.title: назва джерела обов’язкова');
+      const pick = (k: string, max: number): string | undefined => { const v = (src as Record<string, unknown>)[k]; return typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined; };
+      const source = { title: pick('title', 200) ?? '', ...Object.fromEntries((['authors', 'year', 'publisher', 'url'] as const).map((k) => [k, pick(k, k === 'url' ? 300 : 200)]).filter(([, v]) => v)) };
+      if (source.url && !/^https?:\/\//.test(source.url)) throw new HttpError(400, 'bad_request', 'source.url: лише http(s)');
+      const mode = j['mode'] === 'skeleton' ? 'skeleton' : 'full';
+      const maxLessons = typeof j['maxLessons'] === 'number' && Number.isInteger(j['maxLessons']) ? Math.min(60, Math.max(1, j['maxLessons'])) : undefined;
+      const title = typeof j['title'] === 'string' && j['title'].trim() ? j['title'].trim().slice(0, 120) : undefined;
+      return sendJson(res, 200, app.builds.start({ sourceId: j['sourceId'], source, mode, ...(title ? { title } : {}), ...(maxLessons ? { maxLessons } : {}) }));
+    }
+    if ((m = path.match(/^\/api\/courses\/build\/([0-9a-f-]{36})\/cancel$/))) { await body(req, 1024); return sendJson(res, 200, app.builds.cancel(m[1]!)); }
     if (path === '/api/courses') {
       const r = app.importCourse(await jsonBody(req, COURSE_LIMIT));
       return sendJson(res, 200, { ...r, courses: app.listCourses(), active: app.courseId });

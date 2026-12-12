@@ -26,18 +26,18 @@ const down: Script = () => new MentorError('network', 'ECONNREFUSED');
 
 interface Ctx { app: App; base: string; port: number; server: Server; local: FakeConnector; cloud: FakeConnector; dir: string; cfgFile: string; close(): Promise<void> }
 
-async function setup(o: { local?: Script; cloud?: Script; allowCloud?: boolean; whisperUrl?: string } = {}): Promise<Ctx> {
+async function setup(o: { local?: Script; cloud?: Script; allowCloud?: boolean; whisperUrl?: string; learnWithModel?: boolean; library?: boolean; admin?: boolean } = {}): Promise<Ctx> {
   const dir = mkdtempSync(join(tmpdir(), 'mentor-srv-'));
   const cfgFile = join(dir, 'config.json');
   const config: MentorConfig = validateConfig({
     connectors: [{ id: 'ollama', type: 'ollama', baseUrl: 'http://localhost:11434' }, { id: 'cloudx', type: 'openai', baseUrl: 'https://api.example.com/v1', apiKeyEnv: 'X_KEY' }],
-    routing: { strong: ['ollama', 'cloudx'], embed: [], allowCloud: o.allowCloud ?? true },
+    routing: { strong: ['ollama', 'cloudx'], embed: [], allowCloud: o.allowCloud ?? true, learnWithModel: o.learnWithModel ?? true },
     services: o.whisperUrl ? { whisper: { baseUrl: o.whisperUrl } } : {},
   });
   const local = new FakeConnector('ollama', 'local', o.local ?? smart);
   const cloud = new FakeConnector('cloudx', 'cloud', o.cloud ?? smart, false, 'cloudx', 'https://api.example.com/v1');
   const connectors = new Map<string, Connector>([['ollama', local], ['cloudx', cloud]]);
-  const app = new App({ config, configFile: cfgFile, home: dir, connectors, store: new MemoryStore(), env: {}, guide: loadFixture(), contentDir: FIXTURE_DIR });
+  const app = new App({ config, configFile: cfgFile, home: dir, connectors, store: new MemoryStore(), env: {}, admin: o.admin ?? true, ...(o.library ? {} : { guide: loadFixture(), contentDir: FIXTURE_DIR }) });
   const server = createMentorServer(app);
   const addr = await listen(server, '127.0.0.1', 0);
   return { app, server, base: `http://127.0.0.1:${addr.port}`, port: addr.port, local, cloud, dir, cfgFile, close: () => new Promise<void>((r) => { server.closeAllConnections(); server.close(() => r()); }) };
@@ -306,5 +306,67 @@ test('Візуали: генерація без доступної моделі 
     const r = await post(c, '/api/visuals/generate', { kind: 'model3d', prompt: 'двигун' });
     assert.ok(r.status >= 500 && r.status < 600, String(r.status));
     assert.ok(((await r.json()) as any).error.message);
+  } finally { await c.close(); }
+});
+
+test('Самодостатнє навчання: за замовчуванням модель лише для створення, наставник її не викликає', async () => {
+  const c = await setup({ learnWithModel: false });
+  try {
+    const st = await (await fetch(c.base + '/api/status')).json() as any;
+    assert.equal(st.mode, 'offline'); assert.equal(st.authoring, true); assert.equal(st.routing.learnWithModel, false);
+    const before = c.local.calls.length + c.cloud.calls.length;
+    const s = await (await post(c, '/api/session', { goal: { type: 'lesson', id: 'caching' }, skipProbe: true })).json() as any;
+    assert.equal(s.turn.type, 'plan');
+    assert.equal(c.local.calls.length + c.cloud.calls.length, before, 'learning must not call the model');
+    // turning it on is an explicit choice, saved with the routing
+    const r = await (await post(c, '/api/routing', { learnWithModel: true })).json() as any;
+    assert.equal(r.routing.learnWithModel, true);
+    assert.equal(((await (await fetch(c.base + '/api/status')).json()) as any).mode, 'model');
+    assert.equal((await post(c, '/api/routing', { learnWithModel: 'так' })).status, 400);
+  } finally { await c.close(); }
+});
+
+test('Курс із підручника через API: завантаження, структура, створення каркаса, джерело в списку курсів', async () => {
+  const c = await setup({ library: true });
+  try {
+    const body = (n: number) => Array.from({ length: 120 }, (_, i) => ['кут', 'сторона', 'вершина', 'площа', 'коло'][(i * n) % 5]).join(' ');
+    const text = ['Геометрія', 'ЗМІСТ\nРозділ 1. Фігури\n1. Кути ...... 2\n2. Сторони ...... 3\nРозділ 2. Площі\n3. Площа ...... 4\n4. Коло ...... 5', '1. Кути\n' + body(1), '2. Сторони\n' + body(2), '3. Площа\n' + body(3), '4. Коло\n' + body(4)].join('\f');
+    const up = await fetch(c.base + '/api/sources', { method: 'POST', headers: { 'content-type': 'text/plain', 'x-file-name': encodeURIComponent('Геометрія.txt') }, body: text });
+    assert.equal(up.status, 200);
+    const info = await up.json() as any;
+    assert.equal(info.fromToc, true); assert.equal(info.chapters.length, 2);
+    assert.equal((await fetch(c.base + '/api/sources/' + info.id)).status, 200);
+    assert.equal((await fetch(c.base + '/api/sources', { method: 'POST', headers: { 'content-type': 'image/png' }, body: 'x' })).status, 415);
+    const big = await new Promise<number>((resolve, reject) => {
+      const rq = httpRequest(c.base + '/api/sources', { method: 'POST', headers: { 'content-type': 'application/pdf', 'content-length': String(151 * 1024 * 1024) } }, (r) => { r.resume(); resolve(r.statusCode ?? 0); });
+      rq.on('error', reject); rq.write('x');
+    });
+    assert.equal(big, 413, 'over 150 MB');
+    assert.equal((await post(c, '/api/courses/build', { sourceId: info.id, source: {} })).status, 400, 'the source title is required');
+    const job = await (await post(c, '/api/courses/build', { sourceId: info.id, mode: 'skeleton', source: { title: 'Геометрія 8', authors: 'Автор А.' } })).json() as any;
+    let j = job;
+    for (let k = 0; k < 100 && j.state === 'running'; k++) { await new Promise((r) => setTimeout(r, 20)); j = await (await fetch(c.base + '/api/courses/build/' + job.id)).json(); }
+    assert.equal(j.state, 'done', j.error);
+    const list = await (await fetch(c.base + '/api/courses')).json() as any;
+    const k = list.courses.find((x: any) => x.id === j.courseId);
+    assert.equal(k.source.title, 'Геометрія 8'); assert.equal(k.source.authors, 'Автор А.'); assert.equal(k.lessons, 4);
+  } finally { await c.close(); }
+});
+
+test('Режим учня: розділи розробника приховані (404), навчання й вибір курсу працюють', async () => {
+  const c = await setup({ admin: false });
+  try {
+    const st = await (await fetch(c.base + '/api/status')).json() as any;
+    assert.equal(st.admin, false);
+    assert.equal(st.connectors, undefined, 'no connection details for a learner'); assert.equal(st.routing, undefined); assert.equal(st.services, undefined);
+    for (const [method, path] of [['POST', '/api/routing'], ['POST', '/api/connectors/ollama/test'], ['GET', '/api/visuals/templates'], ['POST', '/api/visuals/validate'], ['POST', '/api/visuals/generate'], ['POST', '/api/sources'],['POST', '/api/courses/build'], ['GET', '/api/sources/' + 'a'.repeat(64)], ['GET', '/api/courses/build/' + '0'.repeat(8) + '-0000-0000-0000-' + '0'.repeat(12)], ['PUT', '/api/visuals/caching'], ['DELETE', '/api/visuals/caching']] as const) {
+      const r = await fetch(c.base + path, { method, headers: { 'content-type': 'application/json' }, ...(method === 'POST' ? { body: '{}' } : {}) });
+      assert.equal(r.status, 404, method + ' ' + path);
+    }
+    assert.equal((await fetch(c.base + '/api/guide')).status, 200);
+    assert.equal((await fetch(c.base + '/api/courses')).status, 200);
+    assert.equal((await fetch(c.base + '/api/visuals/caching')).status, 200, 'learners still see lesson visuals');
+    const s = await (await post(c, '/api/session', { goal: { type: 'lesson', id: 'caching' }, skipProbe: true })).json() as any;
+    assert.ok(s.turn);
   } finally { await c.close(); }
 });

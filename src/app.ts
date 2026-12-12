@@ -8,6 +8,7 @@ import { CourseLibrary, type CourseInfo } from './content/courses.js';
 import { emptyGuide, stripMd, type Guide } from './content/guide.js';
 import { VisualLibrary } from './content/visual-library.js';
 import { RouterLlm, type Llm } from './learn/llm.js';
+import { CourseBuilds } from './learn/build-jobs.js';
 import { FileStore, type Store } from './learn/store.js';
 import { Tutor } from './learn/tutor.js';
 import { QdrantClient } from './services/qdrant.js';
@@ -33,6 +34,11 @@ export interface AppOptions {
   connectors?: Map<string, Connector>;
   store?: Store;
   now?: () => Date;
+  /**
+   * Developer mode: connections, routing, the visuals editor and building courses from textbooks.
+   * Off by default: a learner sees only courses. Also on with MENTOR_ADMIN=1.
+   */
+  admin?: boolean;
 }
 
 export interface ConnectorStatus {
@@ -47,7 +53,12 @@ export class App {
   readonly home: string;
   readonly configFile: string;
   readonly router: Router;
+  /** The model for authoring (course builds, visuals). */
   readonly llm: Llm;
+  /** What the tutor sees: the model only when learnWithModel is on, otherwise nothing (self-contained learning). */
+  readonly learnLlm: Llm;
+  readonly admin: boolean;
+  readonly builds: CourseBuilds;
   readonly courses: CourseLibrary;
   private cur!: { id: string | null; guide: Guide; retriever: Retriever; tutor: Tutor; store: Store; visuals: VisualLibrary; qdrant: QdrantClient | undefined };
   private readonly fixed: { guide: Guide; contentDir: string | undefined } | undefined;
@@ -61,6 +72,7 @@ export class App {
 
   constructor(o: AppOptions = {}) {
     this.env = o.env ?? process.env;
+    this.admin = o.admin ?? /^(1|true|yes)$/i.test(this.env['MENTOR_ADMIN'] ?? '');
     this.home = o.home ?? mentorHome(this.env);
     this.configFile = o.configFile ?? configPath(this.env);
     this.config = o.config ?? loadConfig(this.env).config;
@@ -68,6 +80,12 @@ export class App {
     const connectors = o.connectors ?? buildConnectors(this.config, this.env, secrets);
     this.router = new Router(connectors, this.config.routing);
     this.llm = o.llm ?? new RouterLlm(this.router);
+    const learning = () => this.router.getRouting().learnWithModel;
+    this.learnLlm = {
+      available: () => learning() && this.llm.available(),
+      run: (role, messages, opts) => (learning() ? this.llm.run(role, messages, opts) : Promise.reject(new MentorError('unavailable', 'Навчання працює без моделі (routing.learnWithModel = false)'))),
+    };
+    this.builds = new CourseBuilds(join(this.home, 'sources'), { llm: this.llm, importCourse: (b) => this.importCourse(b), courseIds: () => this.courses.ids() });
     this.courses = new CourseLibrary(join(this.home, 'courses'));
     this.fixed = o.guide ? { guide: o.guide, contentDir: o.contentDir } : undefined;
     this.sharedStore = o.store;
@@ -111,7 +129,7 @@ export class App {
     // progress and authored visuals are kept per course, so lesson ids never collide between courses
     const store = this.sharedStore ?? new FileStore(join(this.home, 'data', key));
     const visuals = new VisualLibrary(guide, contentDir, join(this.home, 'visuals', key));
-    const tutor = new Tutor({ guide, retriever, llm: this.llm, store, ...(this.now ? { now: this.now } : {}) });
+    const tutor = new Tutor({ guide, retriever, llm: this.learnLlm, store, ...(this.now ? { now: this.now } : {}) });
     this.cur = { id, guide, retriever, tutor, store, visuals, qdrant };
   }
 
@@ -148,6 +166,12 @@ export class App {
     };
   }
 
+  /** Status for the browser: a learner gets no connection details, only what learning needs. */
+  clientStatus() {
+    const s = this.status();
+    return this.admin ? s : { version: s.version, mode: s.mode, authoring: s.authoring, admin: false, allowCloud: s.allowCloud, course: s.course, guide: s.guide };
+  }
+
   /** Стійкий до помилок опис для інтерфейсу: ніяких ключів, лише хост адреси. */
   status() {
     const routing = this.router.getRouting();
@@ -157,9 +181,12 @@ export class App {
       blocked: c.kind === 'cloud' && !routing.allowCloud,
       stats: this.router.statsFor(c.id),
     }));
-    return {
+    const full = {
       version: VERSION,
-      mode: this.llm.available() ? 'model' as const : 'offline' as const,
+      mode: this.learnLlm.available() ? 'model' as const : 'offline' as const,
+      /** The model can build courses and visuals (independent of learning mode). */
+      authoring: this.llm.available(),
+      admin: this.admin,
       allowCloud: routing.allowCloud,
       routing,
       connectors,
@@ -170,6 +197,7 @@ export class App {
       course: this.hasCourse ? { id: this.courseId, ...this.guide.course } : null,
       guide: { lessons: this.guide.lessons.length, cards: this.guide.cards.length, quiz: this.guide.quiz.length },
     };
+    return full;
   }
 
   /** Перевірка конектора. Хмарні не чіпаємо, поки allowCloud=false: «приватний режим» означає нуль трафіку в хмару. */
@@ -198,9 +226,11 @@ export class App {
       for (const id of ids) if (!this.router.get(id)) throw new MentorError('bad_request', `routing.${k}: невідомий конектор «${id}»`);
       return ids;
     };
+    const learn = r['learnWithModel'];
+    if (learn !== undefined && typeof learn !== 'boolean') throw new MentorError('bad_request', 'routing.learnWithModel: true або false');
     const allow = r['allowCloud'];
     if (allow !== undefined && typeof allow !== 'boolean') throw new MentorError('bad_request', 'routing.allowCloud: true або false');
-    const merged: RoutingConfig = { strong: list('strong'), cheap: list('cheap'), embed: list('embed'), allowCloud: allow === undefined ? cur.allowCloud : allow };
+    const merged: RoutingConfig = { strong: list('strong'), cheap: list('cheap'), embed: list('embed'), allowCloud: allow === undefined ? cur.allowCloud : allow, learnWithModel: learn === undefined ? cur.learnWithModel : learn };
     // повторна валідація всією конфігурацією гарантує, що файл завжди завантажиться
     const cfg = validateConfig({ ...this.config, routing: merged });
     this.router.setRouting(cfg.routing);
@@ -214,7 +244,8 @@ export class App {
     const g = this.guide;
     return {
       chapters: g.chapters,
-      lessons: g.lessons.map((l) => ({ id: l.id, ch: l.ch, t: l.t, min: l.min, lvl: l.lvl, lead: stripMd(l.lead) })),
+      course: g.course,
+      lessons: g.lessons.map((l) => ({ id: l.id, ch: l.ch, t: l.t, min: l.min, lvl: l.lvl, lead: stripMd(l.lead), ...(l.src ? { src: l.src } : {}) })),
       visuals: this.visuals.counts(),
       paths: g.paths.map((p) => ({ id: p.id, t: p.t, d: p.d, ids: p.ids })),
       problems: g.problems.map((p, i) => ({ index: i, symptom: p.symptom, lessons: p.lessons })),

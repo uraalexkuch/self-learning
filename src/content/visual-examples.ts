@@ -1,4 +1,4 @@
-import type { Diagram, Model3d, Plot } from './visual.js';
+import type { Diagram, Geometry, Model3d, Plot } from './visual.js';
 
 /** Starter templates for the editor and few-shot examples for model generation. */
 export const diagramTemplate: Diagram = {
@@ -54,5 +54,31 @@ export const plotTemplate: Plot = {
     { title: 'Графік y = x²', show: ['base'], text: 'Парабола симетрична відносно осі y, вершина в точці (0; 0).' },
     { title: 'Зсув угору на 3', show: ['base', 'up', 'v'], highlight: ['up'], set: { c: 3 }, text: 'Додавання числа піднімає графік: кожна точка зсувається на 3 вгору.' },
     { title: 'Спробуйте самі', show: ['base', 'up', 'v'], text: 'Рухайте повзунок c: від’ємне c опускає параболу.' },
+  ],
+};
+
+export const geometryTemplate: Geometry = {
+  kind: 'geometry', id: 'parallelogram-diagonals', title: 'Діагоналі паралелограма точкою перетину діляться навпіл',
+  view: { x: [-1, 11], y: [-1, 7] },
+  points: [
+    { id: 'A', x: 1, y: 1, drag: true },
+    { id: 'B', x: 3, y: 5, drag: true },
+    { id: 'D', x: 8, y: 1, drag: true },
+    { id: 'C', sum: ['B', 'A', 'D'] },
+    { id: 'O', cross: ['A', 'C', 'B', 'D'] },
+  ],
+  shapes: [
+    { id: 'abcd', type: 'polygon', pts: ['A', 'B', 'C', 'D'], fill: true },
+    { id: 'ac', type: 'segment', pts: ['A', 'C'], color: '#b45309' },
+    { id: 'bd', type: 'segment', pts: ['B', 'D'], color: '#7c3aed' },
+  ],
+  measures: [
+    { id: 'ao', type: 'length', pts: ['A', 'O'] }, { id: 'oc', type: 'length', pts: ['O', 'C'] },
+    { id: 'bo', type: 'length', pts: ['B', 'O'] }, { id: 'od', type: 'length', pts: ['O', 'D'] },
+  ],
+  steps: [
+    { title: 'Паралелограм ABCD', show: ['A', 'B', 'C', 'D', 'abcd'], text: 'Протилежні сторони паралельні. Вершина C будується з A, B і D.' },
+    { title: 'Діагоналі', show: ['A', 'B', 'C', 'D', 'O', 'abcd', 'ac', 'bd', 'ao', 'oc', 'bo', 'od'], highlight: ['ao', 'oc'], text: 'AO = OC і BO = OD: точка O — середина кожної діагоналі.' },
+    { title: 'Інша форма — та сама властивість', move: { B: [5, 6], D: [9, 2] }, text: 'Форма змінилась, а рівності лишились. Перетягуйте вершини A, B, D самі.' },
   ],
 };

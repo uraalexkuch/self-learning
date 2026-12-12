@@ -86,13 +86,22 @@ export class CourseLibrary {
       writeFileSync(join(tmp, 'guide.json'), JSON.stringify(b['guide']), 'utf8');
       writeFileSync(join(tmp, 'graph.json'), JSON.stringify(b['graph'], null, 1), 'utf8');
       for (const [lessonId, list] of visuals) writeFileSync(join(tmp, 'visuals', `${lessonId}.json`), JSON.stringify({ lessonId, visuals: list }, null, 1), 'utf8');
-      const dest = this.courseDir(id);
-      if (existsSync(dest)) rmSync(dest, { recursive: true, force: true });
-      renameSync(tmp, dest);
     } catch (e) {
       rmSync(tmp, { recursive: true, force: true });
       throw e;
     }
+    // Swap via a backup: if the final rename fails, the previous version is restored.
+    const dest = this.courseDir(id);
+    const backup = `${tmp}.old`;
+    if (existsSync(dest)) renameSync(dest, backup);
+    try {
+      renameSync(tmp, dest);
+    } catch (e) {
+      if (existsSync(backup)) renameSync(backup, dest);
+      rmSync(tmp, { recursive: true, force: true });
+      throw e;
+    }
+    rmSync(backup, { recursive: true, force: true });
     if (!existsSync(join(this.dir, 'active.json')) || !replaced && this.ids().length === 1) this.setActive(id);
     return { id, course: guide.course, lessons: guide.lessons.length, replaced };
   }

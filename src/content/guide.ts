@@ -77,7 +77,7 @@ function shapeErrors(g: Record<string, unknown>, graph: Record<string, unknown>)
     });
   });
   (g['quiz'] as unknown[]).forEach((q, i) => {
-    if (!isObj(q) || !isStr(q['q']) || !isStrArr(q['o']) || typeof q['a'] !== 'number' || !isStr(q['e']) || typeof q['ch'] !== 'number') e.push(`quiz[${i}]: потрібні ch, q, o[], a, e`);
+    if (!isObj(q) || !isStr(q['q']) || !isStrArr(q['o']) || !Number.isInteger(q['a']) || !isStr(q['e']) || typeof q['ch'] !== 'number') e.push(`quiz[${i}]: потрібні ch, q, o[], a, e`);
   });
   (g['cards'] as unknown[]).forEach((c, i) => {
     if (!isObj(c) || !isStr(c['id']) || !isStr(c['t']) || !isStr(c['x']) || !isStrArr(c['pts']) || !(c['ls'] === null || isStr(c['ls']))) e.push(`cards[${i}]: потрібні id, t, x, pts[], ls`);

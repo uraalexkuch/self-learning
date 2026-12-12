@@ -63,6 +63,7 @@ test('Курси: пошкоджений файл відхиляється з п
   assert.match(bad((b) => { b.guide.paths[0].ids.push('nope'); }), /шлях basics: невідомий урок «nope»/);
   assert.match(bad((b) => { b.visuals[0].visuals[0].nodes = {}; }), /Візуали курсу пошкоджено/);
   assert.match(bad((b) => { b.id = '../escape'; }), /id: латиниця/);
+  assert.match(bad((b) => { b.guide.quiz[0].a = 1.5; }), /quiz\[0\]/);
   assert.equal(lib.ids().length, 0);
   assert.ok(!existsSync(join(home, 'courses')) || readdirSync(join(home, 'courses')).every((f) => !f.startsWith('.import-')));
   // the same id replaces the stored course

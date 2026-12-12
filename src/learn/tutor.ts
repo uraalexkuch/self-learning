@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import type { Guide, Lesson } from '../content/guide.js';
+import type { Exercise, Guide, Lesson } from '../content/guide.js';
+import { checkAnswer } from './answer.js';
 import { closure, stripMd } from '../content/guide.js';
 import type { Retriever } from '../services/retriever.js';
 import { MentorError, errMessage } from '../util/errors.js';
@@ -18,8 +19,8 @@ import type { Store } from './store.js';
 export type Phase = 'measure' | 'plan' | 'teach' | 'practice' | 'review' | 'done';
 export type StartGoal = Goal | { type: 'review' };
 
-export interface QuestionPublic { id: string; lessonId: string; lessonTitle: string; kind: 'mc' | 'recall'; prompt: string; options?: string[]; source: 'guide' | 'model' | 'bullet' }
-interface QuestionPrivate extends QuestionPublic { answerIdx?: number; explanation: string; reference: string; rubric: string[]; quizIdx?: number }
+export interface QuestionPublic { id: string; lessonId: string; lessonTitle: string; kind: 'mc' | 'recall' | 'exercise'; prompt: string; options?: string[]; source: 'guide' | 'model' | 'bullet' | 'exercise' }
+interface QuestionPrivate extends QuestionPublic { answerIdx?: number; accepted?: string[]; explanation: string; reference: string; rubric: string[]; quizIdx?: number }
 
 export interface Summary {
   lessons: { id: string; title: string; before: number; after: number; status: string }[];
@@ -34,14 +35,15 @@ export type Turn =
   | { type: 'plan'; plan: Plan; known: { id: string; title: string }[] }
   | { type: 'predict'; lessonId: string; title: string; prompt: string; n: number; of: number }
   | { type: 'explain'; lessonId: string; title: string; beat: number; beats: number; markdown: string; n: number; of: number; canRetry: boolean; /** Lesson steps covered by this beat: [from, to). */ steps: [number, number] }
-  | { type: 'practice'; index: number; of: number; prompt: string; hints: number; maxHints: number; lessons: { id: string; title: string }[] }
+  | { type: 'practice'; index: number; of: number; prompt: string; hints: number; maxHints: number; lessons: { id: string; title: string }[]; /** An exercise with one exact answer. */ exact: boolean }
   | { type: 'summary'; summary: Summary }
   | { type: 'info'; text: string };
 
 export interface Feedback { kind: 'correct' | 'partial' | 'wrong' | 'hint' | 'info'; score: number; text: string; explanation?: string; missing?: string[]; mode?: 'model' | 'offline' }
 export interface Input { choice?: number; text?: string; ack?: 'ok' | 'unclear' | 'skip'; hint?: boolean; dontKnow?: boolean }
 
-interface PracticeItem { prompt: string; rubric: string[]; hints: string[]; lessons: string[]; reference: string; symptom: string }
+/** `accepted` set: an exercise with a known answer (exact check); otherwise an open task graded by rubric. */
+interface PracticeItem { prompt: string; rubric: string[]; hints: string[]; lessons: string[]; reference: string; symptom: string; accepted?: string[]; solution?: string }
 
 export interface SessionState {
   id: string; createdAt: string; title: string; goal: StartGoal; goalLessons: string[]; phase: Phase;
@@ -364,6 +366,13 @@ export class Tutor {
   private async toPractice(s: SessionState, learner: LearnerState, notices: string[]): Promise<SessionState> {
     s.phase = 'practice'; delete s.q;
     const taught = new Set([...(s.plan?.steps.map((x) => x.lessonId) ?? []), ...s.goalLessons]);
+    // courses with exercises practise on them: exact answers, graded without a model
+    const exercises = this.pickExercises(learner, [...taught].reverse(), s.usedPrompts, 3, true);
+    if (exercises.length) {
+      s.practice = { items: exercises.map((x) => this.exerciseItem(x)), idx: 0, hints: 0, wanted: exercises.length, pick: [] };
+      s.turn = this.practiceTurn(s, s.practice.items[0]!);
+      return s;
+    }
     const scored = this.g.problems.map((p, i) => ({ i, n: p.lessons.filter((l) => taught.has(l)).length }));
     let pick = scored.filter((x) => x.n > 0).sort((a, b) => b.n - a.n || a.i - b.i).slice(0, 2).map((x) => x.i);
     if (pick.length === 0) pick = this.g.problems.length ? [0] : [];
@@ -395,6 +404,19 @@ export class Tutor {
     return item;
   }
 
+  /** Unused exercises of the given lessons, unseen first, then by level. */
+  private pickExercises(learner: LearnerState, lessonIds: string[], used: string[], n: number, hardFirst = false): Exercise[] {
+    const set = new Set(lessonIds);
+    const seen = new Set(learner.attempts.map((a) => a.qid));
+    const pool = this.g.exercises.filter((x) => set.has(x.ls) && !used.includes(`ex:${x.id}`));
+    const rank = (x: Exercise): number => (seen.has(`ex:${x.id}`) || seen.has(`practice:ex:${x.id}`) ? 100 : 0) + (hardFirst ? -x.lvl : x.lvl);
+    return [...pool].sort((a, b) => rank(a) - rank(b) || lessonIds.indexOf(a.ls) - lessonIds.indexOf(b.ls)).slice(0, n);
+  }
+
+  private exerciseItem(x: Exercise): PracticeItem {
+    return { prompt: x.q, rubric: [], hints: x.hints, lessons: [x.ls], reference: x.sol, symptom: `ex:${x.id}`, accepted: x.a, solution: x.sol };
+  }
+
   private referenceOf(ids: string[]): string {
     return ids.map((id) => { const l = this.g.byId.get(id)!; return `${l.t}: ${stripMd(l.lead)} ${l.learn.join('; ')}`; }).join('\n');
   }
@@ -404,7 +426,7 @@ export class Tutor {
     const rubric = ls.flatMap((l) => l.learn.slice(0, 2));
     return {
       symptom, lessons, rubric, reference: this.referenceOf(lessons),
-      prompt: `Ситуація: «${symptom}».\n\nОпишіть, що ви перевірите першим, що другим і які механізми застосуєте. Називайте конкретні підходи, а не загальні слова.`,
+      prompt: `Ситуація: «${symptom}».\n\nРозберіть її крок за кроком: що тут відбувається, які поняття й правила з уроків застосуєте і в якому порядку. Пишіть конкретно, з прикладом.`,
       hints: [`Подумайте про теми: ${ls.map((l) => l.t).join(', ')}.`, `Почніть з: ${ls[0]?.learn[0] ?? ls[0]?.t ?? ''}.`, `Каркас відповіді: ${rubric.slice(0, 3).join(' → ')}.`],
     };
   }
@@ -420,6 +442,7 @@ export class Tutor {
     }
     const text = (input.text ?? '').trim();
     if (!text && !input.dontKnow) return { feedback: { kind: 'info', score: 0, text: 'Напишіть відповідь або попросіть підказку.' }, advance: false };
+    if (item.accepted) return { feedback: this.gradeExerciseItem(s, learner, item, text), advance: true };
     const g = text ? await grade(this.modelOn() ? this.llm : undefined, { subject: this.g.course.subject, question: item.prompt, reference: item.reference, rubric: item.rubric, answer: text }) : undefined;
     if (g?.notice) { notices.push(g.notice); s.mode = 'offline'; }
     const raw = g ? g.result.score : 0;
@@ -437,8 +460,21 @@ export class Tutor {
     return { feedback: fb, advance: true };
   }
 
+  private gradeExerciseItem(s: SessionState, learner: LearnerState, item: PracticeItem, text: string): Feedback {
+    const c = text ? checkAnswer(text, item.accepted!) : undefined;
+    const ok = !!c?.correct;
+    const score = ok ? Math.max(0, 1 - 0.15 * s.practice.hints) : 0;
+    applyEvidence(learner, item.lessons[0]!, score, { guess: 0.02, kind: 'practice', qid: `practice:${item.symptom}`, now: this.now() });
+    const right = item.accepted![0]!;
+    return {
+      kind: ok ? (score >= 0.75 ? 'correct' : 'partial') : 'wrong', score,
+      text: (ok ? 'Правильно.' : c?.reason === 'not-simplified' ? `Вираз рівносильний, але не спрощений. Очікувалось: ${right}.` : text ? `Не так. Правильна відповідь: ${right}.` : `Відповідь: ${right}.`) + (ok && s.practice.hints ? ` (підказок використано: ${s.practice.hints}, оцінку знижено)` : ''),
+      explanation: `Розв’язання:\n${item.solution ?? ''}`,
+    };
+  }
+
   private practiceTurn(s: SessionState, item: PracticeItem): Turn {
-    return { type: 'practice', index: s.practice.idx + 1, of: s.practice.wanted, prompt: item.prompt, hints: s.practice.hints, maxHints: item.hints.length, lessons: item.lessons.map((id) => ({ id, title: this.title(id) })) };
+    return { type: 'practice', index: s.practice.idx + 1, of: s.practice.wanted, prompt: item.prompt, hints: s.practice.hints, maxHints: item.hints.length, lessons: item.lessons.map((id) => ({ id, title: this.title(id) })), exact: !!item.accepted };
   }
 
   private async afterPractice(s: SessionState, learner: LearnerState, notices: string[]): Promise<SessionState> {
@@ -490,6 +526,11 @@ export class Tutor {
       const perm = shuffle(pick.o.map((_, i) => i), seeded(`${s.id}:${pick.idx}`));
       return { id: `quiz:${pick.idx}`, lessonId, lessonTitle: lesson.t, kind: 'mc', prompt: stripMd(pick.q), options: perm.map((i) => pick.o[i]!), answerIdx: perm.indexOf(pick.a), explanation: stripMd(pick.e), reference: stripMd(pick.e), rubric: [], quizIdx: pick.idx, source: 'guide' };
     }
+    const ex = this.pickExercises(learner, [lessonId], s.usedPrompts, 1)[0];
+    if (ex) {
+      s.usedPrompts.push(`ex:${ex.id}`);
+      return { id: `ex:${ex.id}`, lessonId, lessonTitle: lesson.t, kind: 'exercise', prompt: ex.q, accepted: ex.a, explanation: ex.sol, reference: ex.sol, rubric: [], source: 'exercise' };
+    }
     if (this.modelOn()) {
       try {
         const r = await askJson(this.llm!, 'cheap', genQuestionMessages(this.g.course.subject, lesson, s.usedPrompts.slice(-4)), validateGenQuestion, { temperature: 0.4, maxTokens: 600 });
@@ -529,6 +570,17 @@ export class Tutor {
       fb = score === 1
         ? { kind: 'correct', score, text: 'Правильно.', explanation: q.explanation }
         : { kind: 'wrong', score, text: input.dontKnow ? `Правильна відповідь: «${right}».` : `Не зовсім. Правильна відповідь: «${right}».`, explanation: q.explanation };
+    } else if (q.kind === 'exercise') {
+      const text = (input.text ?? '').trim();
+      const right = q.accepted![0]!;
+      guess = 0.02;
+      if (input.dontKnow || !text) { score = 0; fb = { kind: 'wrong', score, text: `Відповідь: ${right}.`, explanation: q.explanation }; }
+      else {
+        const c = checkAnswer(text, q.accepted!);
+        score = c.correct ? 1 : 0;
+        fb = score === 1 ? { kind: 'correct', score, text: 'Правильно.', explanation: q.explanation } : { kind: c.reason === 'not-simplified' ? 'partial' : 'wrong', score: c.reason === 'not-simplified' ? 0.4 : 0, text: c.reason === 'not-simplified' ? `Вираз рівносильний, але не спрощений. Очікувалось: ${right}.` : `Не так. Правильна відповідь: ${right}.`, explanation: q.explanation };
+        if (c.reason === 'not-simplified') score = 0.4;
+      }
     } else {
       const text = (input.text ?? '').trim();
       if (input.dontKnow || !text) { score = 0; guess = 0.05; fb = { kind: 'wrong', score, text: 'Нічого страшного: розберемо далі.', explanation: q.reference }; }

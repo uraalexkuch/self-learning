@@ -215,6 +215,14 @@ function micButton(ta) {
   return btn;
 }
 
+/** One-line answer for exercises with an exact answer; Enter submits. */
+function answerField(key, onSubmit) {
+  const hint = 'Наприклад: 2; −3 або (x−1)/x';
+  const inp = h('input', { type: 'text', class: 'answer', placeholder: hint, 'aria-label': 'Ваша відповідь', autocomplete: 'off', spellcheck: false, 'data-autofocus': true, oninput: () => { state.drafts[key] = inp.value; }, onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); onSubmit(); } } });
+  inp.value = state.drafts[key] || '';
+  return inp;
+}
+
 function textInput(key, placeholder, rows) {
   const ta = h('textarea', { placeholder, rows: rows || 5, 'aria-label': placeholder, 'data-autofocus': true, oninput: () => { state.drafts[key] = ta.value; } });
   ta.value = state.drafts[key] || '';
@@ -270,7 +278,7 @@ function lessonPicker() {
 }
 
 function freeForm() {
-  const input = h('input', { type: 'text', placeholder: 'Наприклад: як працює кворум у реплікації', 'aria-label': 'Свій запит', maxLength: 300, 'data-autofocus': true });
+  const input = h('input', { type: 'text', placeholder: 'Що саме хочете зрозуміти? Опишіть своїми словами', 'aria-label': 'Свій запит', maxLength: 300, 'data-autofocus': true });
   const go = () => { const t = input.value.trim(); if (t) startGoal({ type: 'free', text: t }); };
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
   return h('div', { class: 'row' }, h('div', { style: 'flex:1;min-width:240px' }, input), h('button', { class: 'primary', disabled: state.busy, onclick: go }, 'Почати'));
@@ -307,7 +315,7 @@ function turnView(t) {
 function questionView(t) {
   const q = t.q; const label = { probe: 'Діагностика', check: t.repair ? 'Перевірка ще раз' : 'Перевірка', review: 'Повторення' }[t.type];
   let chosen = -1; let submit; const key = 'q:' + q.id;
-  const card = h('div', { class: 'card' }, h('div', { class: 'meta' }, h('b', null, label), `питання ${t.n} із ${t.of}`, h('span', null, '· ', q.lessonTitle)), h('div', { class: 'prompt', id: 'qp' }, q.prompt));
+  const card = h('div', { class: 'card' }, h('div', { class: 'meta' }, h('b', null, label), `питання ${t.n} із ${t.of}`, h('span', null, '· ', q.lessonTitle)), h('div', { class: 'prompt', id: 'qp' }, q.kind === 'exercise' ? md(q.prompt) : q.prompt));
   if (q.kind === 'mc') {
     const list = h('ul', { class: 'options', role: 'radiogroup', 'aria-labelledby': 'qp' });
     const items = q.options.map((o, i) => { const b = h('button', { type: 'button', class: 'opt', role: 'radio', 'aria-checked': 'false', onclick: () => select(i) }, h('span', { class: 'k' }, i + 1), h('span', null, o)); list.append(h('li', null, b)); return b; });
@@ -316,6 +324,11 @@ function questionView(t) {
     items[0] && items[0].setAttribute('data-autofocus', '');
     card.append(list, h('div', { class: 'row' }, submit, h('button', { class: 'ghost', onclick: () => step({ dontKnow: true }) }, 'Не знаю')));
     card.addEventListener('keydown', (e) => { const n = Number(e.key); if (n >= 1 && n <= q.options.length && e.target.tagName !== 'TEXTAREA') select(n - 1); if (e.key === 'Enter' && chosen >= 0 && !submit.disabled && e.target.tagName !== 'BUTTON') step({ choice: chosen }); });
+  } else if (q.kind === 'exercise') {
+    const send = () => { const v = inp.value.trim(); if (!v) { inp.focus(); return; } state.drafts[key] = ''; step({ text: v }); };
+    const inp = answerField(key, send);
+    submit = h('button', { class: 'primary', onclick: send }, 'Відповісти');
+    card.append(inp, h('div', { class: 'row', style: 'margin-top:.6rem' }, submit, h('button', { class: 'ghost', onclick: () => step({ dontKnow: true }) }, 'Не знаю')), h('p', { class: 'muted small', style: 'margin:.4rem 0 0' }, 'Корені можна писати в будь-якому порядку через «;». Вираз зараховується, якщо він рівний відповіді й спрощений.'));
   } else {
     const ta = textInput(key, 'Ваша відповідь своїми словами…');
     submit = h('button', { class: 'primary', onclick: () => { const v = ta.value.trim(); if (!v) { ta.focus(); return; } state.drafts[key] = ''; step({ text: v }); } }, 'Відповісти');
@@ -348,7 +361,15 @@ function explainView(t) {
 }
 
 function practiceView(t) {
-  const key = 'pr:' + t.index + t.prompt.length; const ta = textInput(key, 'Ваша відповідь: що перевірите, які механізми застосуєте і чому…', 8);
+  const key = 'pr:' + t.index + t.prompt.length;
+  if (t.exact) {
+    const send = () => { const v = inp.value.trim(); if (!v) { inp.focus(); return; } state.drafts[key] = ''; step({ text: v }); };
+    const inp = answerField(key, send);
+    return h('div', { class: 'card' }, h('div', { class: 'meta' }, h('b', null, 'Практика'), `вправа ${t.index} із ${t.of}`), h('div', { class: 'chips', style: 'margin:.4rem 0' }, t.lessons.map((l) => h('span', { class: 'pill' }, l.title))), md(t.prompt), inp,
+      h('div', { class: 'row', style: 'margin-top:.6rem' }, h('button', { class: 'primary', onclick: send }, 'Перевірити'),
+        t.maxHints ? h('button', { disabled: t.hints >= t.maxHints, onclick: () => step({ hint: true }) }, `Підказка (${t.hints}/${t.maxHints})`) : null, h('button', { class: 'ghost', onclick: () => step({ dontKnow: true }) }, 'Не знаю')));
+  }
+  const ta = textInput(key, 'Ваша відповідь: міркування, кроки, приклад…', 8);
   return h('div', { class: 'card' }, h('div', { class: 'meta' }, h('b', null, 'Практика'), `задача ${t.index} із ${t.of}`), h('div', { class: 'chips', style: 'margin:.4rem 0' }, t.lessons.map((l) => h('span', { class: 'pill' }, l.title))), md(t.prompt), ta,
     h('div', { class: 'row', style: 'margin-top:.6rem' }, h('button', { class: 'primary', onclick: () => { const v = ta.value.trim(); if (!v) { ta.focus(); return; } state.drafts[key] = ''; step({ text: v }); } }, 'Надіслати відповідь'), micButton(ta),
       h('button', { disabled: t.hints >= t.maxHints, onclick: () => step({ hint: true }) }, `Підказка (${t.hints}/${t.maxHints})`), h('button', { class: 'ghost', onclick: () => step({ dontKnow: true }) }, 'Не знаю')));
@@ -490,11 +511,12 @@ async function refreshVisualList() {
   if (state.page === 'visuals') render();
 }
 
-function kindName(k) { return k === 'model3d' ? '3D-макет' : 'Схема'; }
+function kindName(k) { return k === 'model3d' ? '3D-макет' : k === 'plot' ? 'Графік' : 'Схема'; }
 function sourceName(s) { return { lesson: 'з уроку', content: 'вбудований', user: 'ваш' }[s] || s; }
 
 function editJson(v) {
-  state.vz.json = JSON.stringify(v, null, 2); state.vz.errors = []; state.vz.message = '';
+  const { ast, ...clean } = v; // plot expression trees come from the server, they are not part of the visual
+  state.vz.json = JSON.stringify(clean, null, 2); state.vz.errors = []; state.vz.message = '';
   render();
   const ta = document.getElementById('vz-json'); if (ta) { ta.focus(); ta.scrollTop = 0; }
 }
@@ -508,7 +530,7 @@ async function newFromTemplate(kind) {
   } catch (e) { state.vz.message = e.message; render(); }
 }
 
-function userVisuals() { return state.vz.list.filter((x) => x.source === 'user').map((x) => x.visual); }
+function userVisuals() { return state.vz.list.filter((x) => x.source === 'user').map((x) => { const { ast, ...v } = x.visual; return v; }); }
 
 async function saveUserVisuals(list, message) {
   const vz = state.vz; vz.busy = true; render();
@@ -574,11 +596,11 @@ function visualsPage() {
       vz.list.length ? h('div', { class: 'vz-list' }, rows) : h('p', { class: 'muted small' }, 'Для цього уроку ще немає візуалів. Створіть перший із шаблону або згенеруйте.')),
     h('div', { class: 'card' },
       h('h2', { style: 'margin-top:0' }, 'Створити'),
-      h('div', { class: 'row' }, h('button', { onclick: () => newFromTemplate('diagram') }, 'Нова схема з шаблону'), h('button', { onclick: () => newFromTemplate('model3d') }, 'Новий 3D-макет з шаблону')),
+      h('div', { class: 'row' }, h('button', { onclick: () => newFromTemplate('diagram') }, 'Нова схема з шаблону'), h('button', { onclick: () => newFromTemplate('model3d') }, 'Новий 3D-макет з шаблону'), h('button', { onclick: () => newFromTemplate('plot') }, 'Новий графік з шаблону')),
       h('div', { class: 'vz-gen' },
         h('label', { class: 'field' }, h('span', null, 'Опис для генерації'), h('textarea', { rows: 3, placeholder: 'Наприклад: як працює серце, по камерах і клапанах', value: vz.genPrompt, oninput: (e) => { vz.genPrompt = e.target.value; } })),
         h('div', { class: 'row' },
-          h('select', { 'aria-label': 'Тип візуалу', onchange: (e) => { vz.genKind = e.target.value; } }, h('option', { value: 'diagram', selected: vz.genKind === 'diagram' }, 'Схема'), h('option', { value: 'model3d', selected: vz.genKind === 'model3d' }, '3D-макет')),
+          h('select', { 'aria-label': 'Тип візуалу', onchange: (e) => { vz.genKind = e.target.value; } }, h('option', { value: 'diagram', selected: vz.genKind === 'diagram' }, 'Схема'), h('option', { value: 'model3d', selected: vz.genKind === 'model3d' }, '3D-макет'), h('option', { value: 'plot', selected: vz.genKind === 'plot' }, 'Графік функції')),
           h('button', { class: 'primary', disabled: vz.busy || !modelOn, onclick: generate }, vz.busy ? 'Генерую…' : 'Згенерувати'),
           !modelOn ? h('span', { class: 'muted small' }, 'Генерація потребує підключеної моделі («Підключення»). Шаблони працюють і без неї.') : null),
         vz.genError ? h('div', { class: 'error', role: 'alert' }, vz.genError) : null)),

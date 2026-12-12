@@ -7,9 +7,9 @@ import type { App } from '../app.js';
 import type { Goal } from '../learn/planner.js';
 import type { Input, StartGoal } from '../learn/tutor.js';
 import { MentorError, errMessage } from '../util/errors.js';
-import { validateVisual } from '../content/visual.js';
-import { diagramTemplate, modelTemplate } from '../content/visual-examples.js';
-import { generateVisual } from '../learn/visual-gen.js';
+import { forClient, validateVisual } from '../content/visual.js';
+import { diagramTemplate, modelTemplate, plotTemplate } from '../content/visual-examples.js';
+import { GEN_KINDS, generateVisual, type GenKind } from '../learn/visual-gen.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const uiDir = join(here, '..', '..', 'ui');
@@ -191,8 +191,8 @@ export function createMentorServer(app: App, o: ServeOptions = {}): Server {
       if (path === '/api/courses') return sendJson(res, 200, { courses: app.listCourses(), active: app.courseId });
       if (path === '/api/progress') return sendJson(res, 200, app.tutor.progress());
       if (path === '/api/sessions') return sendJson(res, 200, { sessions: app.store.listSessions().sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 30) });
-      if (path === '/api/visuals/templates') return sendJson(res, 200, { diagram: diagramTemplate, model3d: modelTemplate });
-      if ((m = path.match(/^\/api\/visuals\/([a-z0-9-]{1,60})$/))) return sendJson(res, 200, { lessonId: m[1], visuals: app.visuals.list(m[1]!) });
+      if (path === '/api/visuals/templates') return sendJson(res, 200, { diagram: diagramTemplate, model3d: modelTemplate, plot: plotTemplate });
+      if ((m = path.match(/^\/api\/visuals\/([a-z0-9-]{1,60})$/))) return sendJson(res, 200, { lessonId: m[1], visuals: app.visuals.list(m[1]!).map((x) => ({ ...x, visual: forClient(x.visual) })) });
       if ((m = path.match(/^\/api\/session\/([^/]+)$/))) {
         const r = app.tutor.current(sessionId(m));
         if (!r) throw new HttpError(404, 'not_found', 'Сесію не знайдено');
@@ -248,23 +248,24 @@ export function createMentorServer(app: App, o: ServeOptions = {}): Server {
     if (path === '/api/visuals/validate') {
       const j = await jsonBody(req);
       const r = validateVisual(j['visual']);
-      return sendJson(res, 200, { ok: !!r.value, errors: r.errors, ...(r.value ? { visual: r.value } : {}) });
+      return sendJson(res, 200, { ok: !!r.value, errors: r.errors, ...(r.value ? { visual: forClient(r.value) } : {}) });
     }
     if (path === '/api/visuals/generate') {
       const j = await jsonBody(req);
       const kind = j['kind'];
-      if (kind !== 'diagram' && kind !== 'model3d') throw new HttpError(400, 'bad_request', 'kind: diagram або model3d');
+      if (!(GEN_KINDS as unknown[]).includes(kind)) throw new HttpError(400, 'bad_request', `kind: ${GEN_KINDS.join(', ')}`);
       const prompt = typeof j['prompt'] === 'string' ? j['prompt'].trim() : '';
       if (!prompt) throw new HttpError(400, 'bad_request', 'prompt: опишіть, що показати');
       const lessonId = typeof j['lessonId'] === 'string' ? j['lessonId'] : undefined;
       const lesson = lessonId ? app.guide.byId.get(lessonId) : undefined;
       if (lessonId && !lesson) throw new HttpError(404, 'not_found', `Невідомий урок: ${lessonId}`);
-      return sendJson(res, 200, await generateVisual(app.llm, { kind, prompt, ...(lesson ? { lesson } : {}) }));
+      const r = await generateVisual(app.llm, { kind: kind as GenKind, prompt, ...(lesson ? { lesson } : {}) });
+      return sendJson(res, 200, { ...r, visual: forClient(r.visual) });
     }
     if ((m = path.match(/^\/api\/visuals\/([a-z0-9-]{1,60})$/))) {
       const j = await jsonBody(req);
       app.visuals.saveUser(m[1]!, j['visuals']);
-      return sendJson(res, 200, { lessonId: m[1], visuals: app.visuals.list(m[1]!) });
+      return sendJson(res, 200, { lessonId: m[1], visuals: app.visuals.list(m[1]!).map((x) => ({ ...x, visual: forClient(x.visual) })) });
     }
     if (path === '/api/routing') {
       const j = await jsonBody(req);

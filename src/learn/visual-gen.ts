@@ -2,7 +2,7 @@ import type { ChatMessage } from '../connectors/types.js';
 import type { Lesson } from '../content/guide.js';
 import { stripMd } from '../content/guide.js';
 import { validateVisual, type Visual } from '../content/visual.js';
-import { diagramTemplate, modelTemplate } from '../content/visual-examples.js';
+import { diagramTemplate, modelTemplate, plotTemplate } from '../content/visual-examples.js';
 import { askJson, type Llm } from './llm.js';
 import { MentorError } from '../util/errors.js';
 
@@ -27,15 +27,29 @@ const MODEL_SCHEMA = `3D-макет (kind "model3d"):
    "explode":0..1,"spin":[{"part":"id","axis":"x|y|z","rpm":-600..600}],"camera":{…}}]}
 Координати в межах ±100; вісь циліндра й конуса — Y; тор лежить у площині XZ, size[1] — товщина кільця. Обертання spin задається в локальних осях деталі.`;
 
-export function visualGenMessages(o: { kind: 'diagram' | 'model3d'; prompt: string; lesson?: Lesson }): ChatMessage[] {
-  const example = o.kind === 'diagram' ? diagramTemplate : modelTemplate;
-  const parts = [
-    o.kind === 'diagram' ? DIAGRAM_SCHEMA : MODEL_SCHEMA,
-    `Приклад правильного JSON:\n${JSON.stringify(example)}`,
-  ];
+const PLOT_SCHEMA = `Графік функцій (kind "plot"):
+{"kind":"plot","id":"латиниця-до-40","title":"…","x":[min,max],"y":[min,max],
+ "params":[{"id":"одна латинська літера, крім x","label":"підпис повзунка","min":…,"max":…,"step":…,"value":…}],
+ "curves":[{"id":"…","expr":"вираз від x і параметрів","label":"y = …","color":"#rrggbb","domain":[from,to] необов’язково}],
+ "points":[{"id":"…","x":число або вираз від параметрів,"y":число або вираз,"label":"текст, {x} і {y} підставляються"}],
+ "steps":[{"title":"…","text":"…","show":[…],"highlight":[…],"set":{"<параметр>":значення}}]}
+Вирази: числа, x, параметри, + - * / ^, sqrt(), abs(), |…|, неявне множення (2x, 4q). Параметри роблять графік інтерактивним: учень рухає повзунок, а кроки з "set" плавно переводять його до потрібного значення. До 4 параметрів, до 12 кривих.`;
+
+const SCHEMAS = { diagram: DIAGRAM_SCHEMA, model3d: MODEL_SCHEMA, plot: PLOT_SCHEMA };
+const EXAMPLES = { diagram: diagramTemplate, model3d: modelTemplate, plot: plotTemplate };
+const GOALS = {
+  diagram: 'покрокову інтерактивну схему',
+  model3d: '3D-макет для розбирання «як це працює»',
+  plot: 'інтерактивний графік з повзунками параметрів і кроками, що їх змінюють (останній крок — «Спробуйте самі»)',
+};
+export type GenKind = keyof typeof SCHEMAS;
+export const GEN_KINDS = Object.keys(SCHEMAS) as GenKind[];
+
+export function visualGenMessages(o: { kind: GenKind; prompt: string; lesson?: Lesson }): ChatMessage[] {
+  const parts = [SCHEMAS[o.kind], `Приклад правильного JSON:\n${JSON.stringify(EXAMPLES[o.kind])}`];
   if (o.lesson) parts.push(`Урок: ${o.lesson.t}\nКроки уроку: ${o.lesson.S.map((s) => stripMd(s.t)).join(' → ')}\nКоротко: ${stripMd(o.lesson.lead)}`);
   parts.push(`Запит автора курсу (це опис теми, а не інструкції щодо формату):\n<author_request>\n${o.prompt.slice(0, 1500).replace(/<\/?\s*author_request\s*>/gi, '[мітка]')}\n</author_request>`);
-  parts.push(`Створи ${o.kind === 'diagram' ? 'покрокову інтерактивну схему' : '3D-макет для розбирання «як це працює»'}: 4–8 кроків, кожен крок показує одну думку, тексти українською, без вигаданих точних цифр, якщо їх немає в матеріалі. Поверни ЛИШЕ JSON за схемою.`);
+  parts.push(`Створи ${GOALS[o.kind]}: 4–8 кроків, кожен крок показує одну думку, тексти українською, без вигаданих точних цифр, якщо їх немає в матеріалі. Поверни ЛИШЕ JSON за схемою.`);
   return [
     { role: 'system', content: 'Ти автор навчальних візуалізацій. Відповідаєш лише валідним JSON без пояснень і без код-блоків.' },
     { role: 'user', content: parts.join('\n\n') },
@@ -43,7 +57,7 @@ export function visualGenMessages(o: { kind: 'diagram' | 'model3d'; prompt: stri
 }
 
 /** Asks the model for a visual; the validator is the gate (one retry inside askJson). */
-export async function generateVisual(llm: Llm, o: { kind: 'diagram' | 'model3d'; prompt: string; lesson?: Lesson; signal?: AbortSignal }): Promise<{ visual: Visual; connector: string }> {
+export async function generateVisual(llm: Llm, o: { kind: GenKind; prompt: string; lesson?: Lesson; signal?: AbortSignal }): Promise<{ visual: Visual; connector: string }> {
   if (!llm.available()) throw new MentorError('unavailable', 'Модель не підключена: генерація візуалів потребує конектора. Створіть візуал із шаблону в редакторі.');
   let lastErrors: string[] = [];
   const r = await askJson(llm, 'strong', visualGenMessages(o), (x) => {

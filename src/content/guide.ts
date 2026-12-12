@@ -13,6 +13,8 @@ export interface Theme { id: string; t: string; d: string }
 export interface Chapter { n: number; t: string; d: string }
 export interface Path { id: string; t: string; d: string; ids: string[] }
 export interface Problem { symptom: string; lessons: string[] }
+/** An exercise with a known answer: graded exactly, without a model. `a` lists accepted answers. */
+export interface Exercise { id: string; ls: string; q: string; a: string[]; sol: string; hints: string[]; lvl: number }
 
 export interface Course { title: string; subject: string; description: string }
 
@@ -27,12 +29,13 @@ export interface Guide {
   quiz: QuizQ[];
   paths: Path[];
   problems: Problem[];
+  exercises: Exercise[];
   prereqs: Map<string, string[]>;
 }
 
 interface RawGuide {
   chapters: Chapter[]; lessons: Lesson[]; quiz: Omit<QuizQ, 'idx' | 'lesson'>[]; themes: Theme[]; cards: Card[];
-  paths: Path[]; problems: [string, string[]][];
+  paths: Path[]; problems: [string, string[]][]; exercises?: Exercise[];
 }
 interface RawGraph { quizLesson: string[]; prereqs: Record<string, string[]> }
 
@@ -84,6 +87,12 @@ function shapeErrors(g: Record<string, unknown>, graph: Record<string, unknown>)
   });
   (g['paths'] as unknown[]).forEach((x, i) => { if (!isObj(x) || !isStr(x['id']) || !isStr(x['t']) || !isStr(x['d']) || !isStrArr(x['ids'])) e.push(`paths[${i}]: потрібні id, t, d, ids[]`); });
   (g['problems'] as unknown[]).forEach((x, i) => { if (!Array.isArray(x) || !isStr(x[0]) || !isStrArr(x[1])) e.push(`problems[${i}]: потрібна пара [симптом, [уроки]]`); });
+  if (g['exercises'] !== undefined && !Array.isArray(g['exercises'])) e.push('guide.exercises: масив');
+  ((Array.isArray(g['exercises']) ? g['exercises'] : []) as unknown[]).forEach((x, i) => {
+    if (!isObj(x) || !isStr(x['id']) || !isStr(x['ls']) || !isStr(x['q']) || !isStrArr(x['a']) || !(x['a'] as string[]).length || !isStr(x['sol'])) e.push(`exercises[${i}]: потрібні id, ls, q, a[] (непорожній), sol`);
+    else if (x['hints'] !== undefined && !isStrArr(x['hints'])) e.push(`exercises[${i}].hints: масив рядків`);
+    else if (x['lvl'] !== undefined && typeof x['lvl'] !== 'number') e.push(`exercises[${i}].lvl: число`);
+  });
   (g['chapters'] as unknown[]).forEach((x, i) => { if (!isObj(x) || typeof x['n'] !== 'number' || !isStr(x['t'])) e.push(`chapters[${i}]: потрібні n, t`); });
   return e;
 }
@@ -122,11 +131,17 @@ export function parseGuide(raw: { course: unknown; guide: unknown; graph: unknow
   for (const c of g.cards) if (c.ls && !byId.has(c.ls)) errors.push(`картка ${c.id}: невідомий урок «${c.ls}»`);
   for (const p of g.paths) for (const id of p.ids) if (!byId.has(id)) errors.push(`шлях ${p.id}: невідомий урок «${id}»`);
   for (const [s, ls] of g.problems) for (const id of ls) if (!byId.has(id)) errors.push(`проблема «${s}»: невідомий урок «${id}»`);
+  const exercises: Exercise[] = (g.exercises ?? []).map((x) => ({ id: x.id, ls: x.ls, q: x.q, a: x.a, sol: x.sol, hints: x.hints ?? [], lvl: x.lvl ?? 1 }));
+  const exIds = new Set<string>();
+  for (const x of exercises) {
+    if (!byId.has(x.ls)) errors.push(`вправа ${x.id}: невідомий урок «${x.ls}»`);
+    if (exIds.has(x.id)) errors.push(`вправа ${x.id}: повтор id`); exIds.add(x.id);
+  }
   if (errors.length) throw new MentorError('config', 'Курс пошкоджено:\n- ' + errors.slice(0, 30).join('\n- '));
 
   return {
     course, lessons, byId, order, chapters: g.chapters, themes: g.themes, cards: g.cards, quiz,
-    paths: g.paths, problems: g.problems.map(([symptom, ls]) => ({ symptom, lessons: ls })), prereqs,
+    paths: g.paths, problems: g.problems.map(([symptom, ls]) => ({ symptom, lessons: ls })), exercises, prereqs,
   };
 }
 
@@ -134,7 +149,7 @@ export function parseGuide(raw: { course: unknown; guide: unknown; graph: unknow
 export function emptyGuide(): Guide {
   return {
     course: { title: 'Курс не додано', subject: 'матеріал курсу', description: '' },
-    lessons: [], byId: new Map(), order: new Map(), chapters: [], themes: [], cards: [], quiz: [], paths: [], problems: [], prereqs: new Map(),
+    lessons: [], byId: new Map(), order: new Map(), chapters: [], themes: [], cards: [], quiz: [], paths: [], problems: [], exercises: [], prereqs: new Map(),
   };
 }
 

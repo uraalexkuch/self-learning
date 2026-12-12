@@ -279,6 +279,15 @@ test('Візуали: API списку, шаблонів, перевірки, з
     assert.equal(saved.status, 200);
     assert.deepEqual(((await saved.json()) as any).visuals.map((x: any) => x.source), ['lesson', 'user']);
     assert.ok(readFileSync(join(c.dir, 'visuals', '_', 'caching.json'), 'utf8').includes('water-cycle'));
+    // plots: the API adds parsed expression trees, the stored file keeps only the author's JSON
+    assert.equal(tpl.plot.kind, 'plot');
+    const pv = await (await post(c, '/api/visuals/validate', { visual: tpl.plot })).json() as any;
+    assert.equal(pv.ok, true); assert.equal(pv.visual.ast.curves.up.t, 'bin');
+    const savedPlot = await post(c, '/api/visuals/caching', { visuals: [tpl.diagram, tpl.plot] });
+    assert.equal(savedPlot.status, 200);
+    const listed = ((await savedPlot.json()) as any).visuals.find((x: any) => x.visual.kind === 'plot');
+    assert.ok(listed.visual.ast.points.v.y);
+    assert.ok(!readFileSync(join(c.dir, 'visuals', '_', 'caching.json'), 'utf8').includes('"ast"'));
     const rejected = await post(c, '/api/visuals/caching', { visuals: [{ kind: 'model3d', id: 'x' }] });
     assert.equal(rejected.status, 400);
 

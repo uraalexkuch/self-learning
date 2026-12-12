@@ -4,6 +4,7 @@
  * course files, author edits from the UI and model-generated JSON.
  */
 import type { Lesson } from './guide.js';
+import { parseExpr, variables, type Node } from '../util/expr.js';
 
 export type Pair = [string, string];
 export type Vec3 = [number, number, number];
@@ -88,7 +89,37 @@ export interface Model3d {
   steps: ModelStep[];
 }
 
-export type Visual = Diagram | Model3d;
+/** A function graph: y = expr(x, params), e.g. "k/x", "a*x^2 + c", "sqrt(x)". */
+export interface PlotCurve { id: string; expr: string; label: string; color: string; /** Draw only on [from, to]. */ domain?: [number, number] }
+/** A slider the learner moves; its one-letter id is a variable in the expressions. */
+export interface PlotParam { id: string; label: string; min: number; max: number; step: number; value: number }
+/** A marked point; coordinates are numbers or expressions of the parameters ("k/2"). */
+export interface PlotPoint { id: string; x: number | string; y: number | string; label?: string }
+export interface PlotStep {
+  title: string;
+  text?: string;
+  /** Curves and points visible on this step (default: all). */
+  show?: string[];
+  highlight?: string[];
+  /** Parameter values this step moves the sliders to (animated). */
+  set?: Record<string, number>;
+}
+export interface Plot {
+  kind: 'plot';
+  id: string;
+  title: string;
+  /** Visible ranges [min, max]. */
+  x: [number, number];
+  y: [number, number];
+  curves: PlotCurve[];
+  params?: PlotParam[];
+  points?: PlotPoint[];
+  steps: PlotStep[];
+}
+/** Parsed expressions sent to the browser, so it evaluates trees and never parses or evals text. */
+export interface PlotAst { curves: Record<string, Node>; points: Record<string, { x?: Node; y?: Node }> }
+
+export type Visual = Diagram | Model3d | Plot;
 export type VisualSource = 'lesson' | 'content' | 'user';
 
 export const LIMITS = { nodes: 60, edges: 120, steps: 80, parts: 80, text: 2000, label: 200, coord: 100 } as const;
@@ -277,8 +308,110 @@ export function validateVisual(input: unknown): { value?: Visual; errors: string
     return { value: { kind, id: vid, title, parts, ...(camera ? { camera } : {}), steps }, errors };
   }
 
-  err('kind: «diagram» або «model3d»');
+  if (kind === 'plot') {
+    const range = (v: unknown, path: string): [number, number] | undefined => {
+      if (!Array.isArray(v) || v.length !== 2) { err(`${path}: [min, max]`); return undefined; }
+      const a = num(v[0], `${path}[0]`, -1e6, 1e6), b = num(v[1], `${path}[1]`, -1e6, 1e6);
+      if (a === undefined || b === undefined) return undefined;
+      if (a >= b) { err(`${path}: min має бути менше за max`); return undefined; }
+      return [a, b];
+    };
+    const x = range(input['x'], 'x'); const y = range(input['y'], 'y');
+    const ids = new Set<string>();
+    const params: PlotParam[] = [];
+    list(input['params'], 'params', 4).forEach((pr, i) => {
+      const q = `params[${i}]`;
+      if (!isObj(pr)) { err(`${q}: об’єкт {id, label, min, max, step, value}`); return; }
+      const pid = typeof pr['id'] === 'string' && /^[a-wyz]$/.test(pr['id']) ? pr['id'] : (err(`${q}.id: одна латинська літера, крім x`), undefined);
+      if (pid && params.some((o) => o.id === pid)) err(`${q}.id: повтор «${pid}»`);
+      const label = str(pr['label'], `${q}.label`, LIMITS.label);
+      const min = num(pr['min'], `${q}.min`, -1e6, 1e6), max = num(pr['max'], `${q}.max`, -1e6, 1e6);
+      const st = num(pr['step'], `${q}.step`, 1e-6, 1e6), value = num(pr['value'], `${q}.value`, -1e6, 1e6);
+      if (min !== undefined && max !== undefined && min >= max) err(`${q}: min має бути менше за max`);
+      if (value !== undefined && min !== undefined && max !== undefined && (value < min || value > max)) err(`${q}.value: у межах [min, max]`);
+      if (pid && label && min !== undefined && max !== undefined && st !== undefined && value !== undefined) params.push({ id: pid, label, min, max, step: st, value });
+    });
+    const pids = new Set(params.map((o) => o.id));
+    const exprOk = (src: string, path: string, allowX: boolean): boolean => {
+      try {
+        const bad = [...variables(parseExpr(src))].filter((v) => !(allowX && v === 'x') && !pids.has(v));
+        if (bad.length) { err(`${path}: невідомі змінні ${bad.join(', ')} (дозволено: ${[...(allowX ? ['x'] : []), ...pids].join(', ') || 'лише числа'})`); return false; }
+        return true;
+      } catch (e) { err(`${path}: ${(e as Error).message}`); return false; }
+    };
+    const curves: PlotCurve[] = [];
+    const rawCurves = list(input['curves'], 'curves', 12);
+    if (!rawCurves.length) err('curves: принаймні один графік');
+    rawCurves.forEach((c, i) => {
+      const q = `curves[${i}]`;
+      if (!isObj(c)) { err(`${q}: об’єкт {id, expr, label, color}`); return; }
+      const cid = id(c['id'], `${q}.id`);
+      if (cid && ids.has(cid)) err(`${q}.id: повтор «${cid}»`);
+      const expr = str(c['expr'], `${q}.expr`, 200);
+      if (expr) exprOk(expr, `${q}.expr`, true);
+      const label = str(c['label'], `${q}.label`);
+      const color = typeof c['color'] === 'string' && COLOR_RE.test(c['color']) ? c['color'] : (err(`${q}.color: #rrggbb`), undefined);
+      const domain = c['domain'] === undefined ? undefined : range(c['domain'], `${q}.domain`);
+      if (cid && expr && label && color) { ids.add(cid); curves.push({ id: cid, expr, label, color, ...(domain ? { domain } : {}) }); }
+    });
+    const points: PlotPoint[] = [];
+    list(input['points'], 'points', 40).forEach((pt, i) => {
+      const q = `points[${i}]`;
+      if (!isObj(pt)) { err(`${q}: об’єкт {id, x, y, label?}`); return; }
+      const pid = id(pt['id'], `${q}.id`);
+      if (pid && ids.has(pid)) err(`${q}.id: повтор «${pid}»`);
+      const coord = (v: unknown, path: string): number | string | undefined => typeof v === 'string' ? (exprOk(v, path, false) ? v : undefined) : num(v, path, -1e6, 1e6);
+      const px = coord(pt['x'], `${q}.x`), py = coord(pt['y'], `${q}.y`);
+      const label = str(pt['label'], `${q}.label`, LIMITS.label, false);
+      if (pid && px !== undefined && py !== undefined) { ids.add(pid); points.push({ id: pid, x: px, y: py, ...(label ? { label } : {}) }); }
+    });
+    const rawSteps = list(input['steps'], 'steps', LIMITS.steps);
+    if (!rawSteps.length) err('steps: принаймні один крок');
+    const steps: PlotStep[] = [];
+    rawSteps.forEach((st, i) => {
+      const q = `steps[${i}]`;
+      if (!isObj(st)) { err(`${q}: об’єкт`); return; }
+      const out: PlotStep = { title: str(st['title'], `${q}.title`) ?? '' };
+      const text = str(st['text'], `${q}.text`, LIMITS.text, false); if (text) out.text = text;
+      for (const k of ['show', 'highlight'] as const) { const v = idList(st[k], `${q}.${k}`, ids); if (v?.length) out[k] = v; }
+      if (st['set'] !== undefined) {
+        if (!isObj(st['set'])) err(`${q}.set: об’єкт {параметр: значення}`);
+        else {
+          const set: Record<string, number> = {};
+          for (const [k, v] of Object.entries(st['set'])) {
+            const pr = params.find((o) => o.id === k);
+            if (!pr) { err(`${q}.set: невідомий параметр «${k}»`); continue; }
+            const n = num(v, `${q}.set.${k}`, pr.min, pr.max); if (n !== undefined) set[k] = n;
+          }
+          if (Object.keys(set).length) out.set = set;
+        }
+      }
+      steps.push(out);
+    });
+    if (errors.length || !vid || !title || !x || !y) return { errors: errors.length ? errors : ['id і title обов’язкові'] };
+    return { value: { kind, id: vid, title, x, y, curves, ...(params.length ? { params } : {}), ...(points.length ? { points } : {}), steps }, errors };
+  }
+
+  err('kind: «diagram», «model3d» або «plot»');
   return { errors };
+}
+
+/** Expression trees of a plot: parsed once on the server, evaluated in the browser. */
+export function plotAst(p: Plot): PlotAst {
+  const ast: PlotAst = { curves: {}, points: {} };
+  for (const c of p.curves) ast.curves[c.id] = parseExpr(c.expr);
+  for (const q of p.points ?? []) {
+    const o: { x?: Node; y?: Node } = {};
+    if (typeof q.x === 'string') o.x = parseExpr(q.x);
+    if (typeof q.y === 'string') o.y = parseExpr(q.y);
+    if (o.x || o.y) ast.points[q.id] = o;
+  }
+  return ast;
+}
+
+/** What the API sends for a visual: plots carry their expression trees. */
+export function forClient(v: Visual): Visual & { ast?: PlotAst } {
+  return v.kind === 'plot' ? { ...v, ast: plotAst(v) } : v;
 }
 
 /* ───────── legacy lesson diagrams ───────── */

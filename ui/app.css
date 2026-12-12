@@ -180,3 +180,33 @@ button.danger:hover{background:#912018}
 .visually-hidden{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
 .course-desc{margin:4px 0 0}
 .error.pre{white-space:pre-line}
+input.answer{width:100%;font:500 18px ui-monospace,SFMono-Regular,Consolas,monospace;padding:8px 12px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink)}
+
+/* plots */
+.vz-plotsvg{max-height:420px}
+.vz-grid line{stroke:var(--line);stroke-width:1}
+.vz-axis{stroke:var(--ink);stroke-width:1.5}
+.vz-svg text.vz-tick{font-size:12px;fill:var(--muted)}
+.vz-svg text.vz-axlabel{font-size:14px;font-weight:600}
+.vz-curve{fill:none;stroke-width:2.5;stroke-linejoin:round;stroke-linecap:round;transition:opacity .3s cubic-bezier(.22,1,.36,1)}
+.vz-curve.hl{stroke-width:4}
+.vz-curve.dim{opacity:.3}
+.vz-pt{fill:var(--accent);stroke:var(--panel);stroke-width:2}
+.vz-svg text.vz-ptlabel{font-size:13px;paint-order:stroke;stroke:var(--panel);stroke-width:4px;stroke-linejoin:round}
+.vz-legend{display:flex;flex-wrap:wrap;gap:8px 16px;list-style:none;margin:8px 0 0;padding:0;font-size:14px}
+.vz-legend li{display:flex;align-items:center;gap:8px}
+.vz-legend li.hl{font-weight:600}
+.vz-legend i{width:16px;height:4px;border-radius:2px;display:inline-block}
+@media (prefers-reduced-motion:reduce){.vz-curve{transition:none}}
+
+.vz-curve.enter{stroke-dasharray:1;stroke-dashoffset:1;animation:vz-draw .9s cubic-bezier(.22,1,.36,1) forwards}
+@keyframes vz-draw{to{stroke-dashoffset:0}}
+.vz-plotsvg{touch-action:pan-y;cursor:crosshair}
+.vz-cursor line{stroke:var(--muted);stroke-width:1;stroke-dasharray:4 4}
+.vz-cursor circle{fill:var(--panel);stroke-width:3}
+.vz-readout{font-size:14px;color:var(--muted);min-height:20px;margin-top:4px;font-variant-numeric:tabular-nums}
+.vz-params{display:grid;gap:8px;margin-top:8px}
+.vz-param{display:grid;grid-template-columns:minmax(0,auto) 1fr 48px;align-items:center;gap:12px;font-size:14px}
+.vz-param input{width:100%;accent-color:var(--accent)}
+.vz-pval{text-align:right;font-variant-numeric:tabular-nums;font-weight:600}
+@media (prefers-reduced-motion:reduce){.vz-curve.enter{animation:none;stroke-dashoffset:0}}

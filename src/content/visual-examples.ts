@@ -1,4 +1,4 @@
-import type { Diagram, Model3d } from './visual.js';
+import type { Diagram, Model3d, Plot } from './visual.js';
 
 /** Starter templates for the editor and few-shot examples for model generation. */
 export const diagramTemplate: Diagram = {
@@ -38,5 +38,21 @@ export const modelTemplate: Model3d = {
     { title: 'Двигун обертає маточину', highlight: ['motor', 'hub'], spin: [{ part: 'hub', axis: 'y', rpm: 60 }, { part: 'blades', axis: 'y', rpm: 60 }] },
     { title: 'Розбирання', explode: 1, text: 'Рама, двигун, маточина й лопаті окремо.' },
     { title: 'Що ламається найчастіше', explode: 0.4, highlight: ['motor'], ghost: ['frame'], text: 'Найчастіше зношується підшипник двигуна: тоді вентилятор шумить і обертається повільніше.' },
+  ],
+};
+
+export const plotTemplate: Plot = {
+  kind: 'plot', id: 'parabola', title: 'Парабола y = x² + c: рухайте c',
+  x: [-5, 5], y: [-4, 10],
+  params: [{ id: 'c', label: 'зсув c', min: -3, max: 5, step: 0.5, value: 0 }],
+  curves: [
+    { id: 'base', expr: 'x^2', label: 'y = x²', color: '#94a3b8' },
+    { id: 'up', expr: 'x^2 + c', label: 'y = x² + c', color: '#0f766e' },
+  ],
+  points: [{ id: 'v', x: 0, y: 'c', label: 'вершина (0; {y})' }],
+  steps: [
+    { title: 'Графік y = x²', show: ['base'], text: 'Парабола симетрична відносно осі y, вершина в точці (0; 0).' },
+    { title: 'Зсув угору на 3', show: ['base', 'up', 'v'], highlight: ['up'], set: { c: 3 }, text: 'Додавання числа піднімає графік: кожна точка зсувається на 3 вгору.' },
+    { title: 'Спробуйте самі', show: ['base', 'up', 'v'], text: 'Рухайте повзунок c: від’ємне c опускає параболу.' },
   ],
 };

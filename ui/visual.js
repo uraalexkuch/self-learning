@@ -561,7 +561,206 @@ void main(){ vec3 n = normalize(vN); vec3 l = normalize(vec3(0.45, 0.85, 0.35));
     }
   }
 
-  function mount(v, o) { return v.kind === 'model3d' ? mountModel(v, o) : mountDiagram(v, o); }
+  /* ───────── function plots ───────── */
 
-  root.Visuals = { diagramState, modelState, sceneBounds, explodeVector, partMatrix, geometry, M, mount, mountDiagram, mountModel };
+  /** What a plot shows at step i: visible curve/point ids and highlighted ones. */
+  function plotState(p, i) {
+    const st = p.steps[i] || {};
+    const all = [...p.curves.map((c) => c.id), ...(p.points || []).map((q) => q.id)];
+    return { visible: new Set(st.show && st.show.length ? st.show : all), highlight: new Set(st.highlight || []) };
+  }
+
+  /** Evaluates an expression tree from the server (numbers, variables, + − * / ^, sqrt, abs). No eval. */
+  function evalNode(n, vars) {
+    switch (n.t) {
+      case 'num': return n.v;
+      case 'var': return n.n in vars ? vars[n.n] : NaN;
+      case 'neg': return -evalNode(n.a, vars);
+      case 'fn': { const a = evalNode(n.a, vars); return n.f === 'sqrt' ? (a < 0 ? NaN : Math.sqrt(a)) : Math.abs(a); }
+      case 'bin': {
+        const a = evalNode(n.a, vars), b = evalNode(n.b, vars);
+        switch (n.op) { case '+': return a + b; case '-': return a - b; case '*': return a * b; case '/': return b === 0 ? NaN : a / b; case '^': return Math.pow(a, b); }
+      }
+    }
+    return NaN;
+  }
+
+  /** Polyline segments of y = f(x) on [x0, x1]; breaks at gaps and jumps (asymptotes). */
+  function sampleCurve(n, vars, x0, x1, y0, y1, count = 240) {
+    const segs = []; const span = y1 - y0;
+    let cur = []; let prev;
+    for (let i = 0; i <= count; i++) {
+      const x = x0 + ((x1 - x0) * i) / count;
+      const y = evalNode(n, Object.assign({}, vars, { x }));
+      const ok = Number.isFinite(y) && y >= y0 - span * 3 && y <= y1 + span * 3;
+      if (!ok || (prev !== undefined && Math.abs(y - prev) > span * 2)) { if (cur.length > 1) segs.push(cur); cur = []; }
+      if (ok) cur.push([x, y]);
+      prev = ok ? y : undefined;
+    }
+    if (cur.length > 1) segs.push(cur);
+    return segs;
+  }
+
+  /** Round tick values (1, 2 or 5 × 10ⁿ) covering [min, max]. */
+  function niceTicks(min, max, target = 8) {
+    const raw = (max - min) / target;
+    const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+    const step = [1, 2, 5, 10].map((k) => k * mag).find((v) => v >= raw) || mag * 10;
+    const out = [];
+    for (let v = Math.ceil(min / step) * step; v <= max + 1e-9; v += step) out.push(Math.round(v / step) * step);
+    return out;
+  }
+
+  const fmt = (v) => String(Math.round(v * 100) / 100).replace('.', ',').replace('-', '−');
+
+  function mountPlot(p, o = {}) {
+    const W = 560, H = 380, L = 36, R = 16, T = 16, B = 28;
+    const sx = (x) => L + ((x - p.x[0]) / (p.x[1] - p.x[0])) * (W - L - R);
+    const sy = (y) => H - B - ((y - p.y[0]) / (p.y[1] - p.y[0])) * (H - T - B);
+    const ix = (px) => p.x[0] + ((px - L) / (W - L - R)) * (p.x[1] - p.x[0]);
+    const ast = p.ast || { curves: {}, points: {} };
+    const params = p.params || [];
+    const vals = Object.fromEntries(params.map((q) => [q.id, q.value]));
+    let st = plotState(p, 0); let shown = new Set(); let anim = null; let hoverX = null;
+
+    const figure = el('figure', { class: 'vz vz-plot', tabindex: '0', 'aria-roledescription': 'інтерактивний графік' });
+    const svgEl = svg('svg', { viewBox: `0 0 ${W} ${H}`, class: 'vz-svg vz-plotsvg', role: 'img' });
+    const stage = el('div', { class: 'vz-svgwrap' }, svgEl);
+    const legend = el('ul', { class: 'vz-legend' });
+    const readout = el('div', { class: 'vz-readout', 'aria-live': 'polite' });
+    const sliders = params.map((q) => {
+      const out = el('output', { class: 'vz-pval' });
+      const input = el('input', { type: 'range', min: q.min, max: q.max, step: q.step, 'aria-label': q.label, oninput: () => { stopAnim(); vals[q.id] = Number(input.value); redraw(false); } });
+      return { q, input, out, row: el('label', { class: 'vz-param' }, el('span', null, q.label), input, out) };
+    });
+    const controls = sliders.length ? el('div', { class: 'vz-params' }, sliders.map((s) => s.row)) : null;
+    const pl = player({ steps: p.steps, from: o.from, to: o.to, start: o.start, showText: o.showText, onChange: go });
+    figure.addEventListener('keydown', (e) => { if (e.target === figure) pl.key(e); });
+    figure.append(el('figcaption', { class: 'vz-title' }, p.title), stage, readout, controls, legend, pl.caption, pl.bar);
+
+    // static layer: grid, ticks, axes
+    const grid = svg('g', { class: 'vz-grid' }); const ticks = svg('g');
+    const ax = Math.min(H - B, Math.max(T, sy(0))), ay = Math.min(W - R, Math.max(L, sx(0)));
+    for (const x of niceTicks(p.x[0], p.x[1])) {
+      grid.append(svg('line', { x1: sx(x), x2: sx(x), y1: T, y2: H - B }));
+      if (x !== 0 && x > p.x[0] && x < p.x[1]) ticks.append(svg('text', { class: 'vz-tick', x: sx(x), y: ax + 16, 'text-anchor': 'middle' }, fmt(x)));
+    }
+    for (const y of niceTicks(p.y[0], p.y[1], 6)) {
+      grid.append(svg('line', { x1: L, x2: W - R, y1: sy(y), y2: sy(y) }));
+      if (y !== 0 && y > p.y[0] && y < p.y[1]) ticks.append(svg('text', { class: 'vz-tick', x: ay - 6, y: sy(y) + 4, 'text-anchor': 'end' }, fmt(y)));
+    }
+    const clipId = 'vzclip' + (++uid);
+    const dyn = svg('g'); const cursor = svg('g', { class: 'vz-cursor' });
+    svgEl.append(grid, ticks,
+      svg('line', { class: 'vz-axis', x1: L, x2: W - R, y1: ax, y2: ax }), svg('line', { class: 'vz-axis', x1: ay, x2: ay, y1: H - B, y2: T }),
+      svg('text', { class: 'vz-axlabel', x: W - R - 4, y: ax - 6, 'text-anchor': 'end' }, 'x'), svg('text', { class: 'vz-axlabel', x: ay + 8, y: T + 12 }, 'y'),
+      svg('clipPath', { id: clipId }, svg('rect', { x: L, y: T, width: W - L - R, height: H - T - B })), dyn, cursor);
+
+    // pointer: read coordinates on the nearest visible curve (mouse, pen or finger)
+    const toSvgX = (e) => { const r = svgEl.getBoundingClientRect(); return ((e.clientX - r.left) / r.width) * W; };
+    svgEl.addEventListener('pointermove', (e) => { hoverX = ix(toSvgX(e)); drawCursor(); });
+    svgEl.addEventListener('pointerdown', (e) => { hoverX = ix(toSvgX(e)); drawCursor(); });
+    svgEl.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') { hoverX = null; drawCursor(); } });
+
+    go(pl.index);
+    return figure;
+
+    function stopAnim() { if (anim) { cancelAnimationFrame(anim); anim = null; } }
+
+    function go(i) {
+      st = plotState(p, i);
+      const target = (p.steps[i] || {}).set || {};
+      const from = Object.assign({}, vals);
+      const keys = Object.keys(target).filter((k) => target[k] !== vals[k]);
+      stopAnim();
+      redraw(true);
+      if (!keys.length) return;
+      if (reducedMotion()) { for (const k of keys) vals[k] = target[k]; redraw(false); return; }
+      const t0 = performance.now(), dur = 900;
+      const tick = (now) => {
+        if (!figure.isConnected) { anim = null; return; }
+        const t = Math.min(1, (now - t0) / dur);
+        for (const k of keys) vals[k] = from[k] + (target[k] - from[k]) * ease(t);
+        redraw(false);
+        anim = t < 1 ? requestAnimationFrame(tick) : null;
+      };
+      anim = requestAnimationFrame(tick);
+    }
+
+    function curveSegs(c) {
+      const n = ast.curves[c.id]; if (!n) return [];
+      const [a, b] = c.domain ? [Math.max(c.domain[0], p.x[0]), Math.min(c.domain[1], p.x[1])] : p.x;
+      return a < b ? sampleCurve(n, vals, a, b, p.y[0], p.y[1]) : [];
+    }
+    function pointXY(q) {
+      const e = ast.points[q.id] || {};
+      return [e.x ? evalNode(e.x, vals) : q.x, e.y ? evalNode(e.y, vals) : q.y];
+    }
+
+    /** enter: the step changed, so curves that just appeared draw themselves in. */
+    function redraw(enter) {
+      const focus = st.highlight.size > 0;
+      const g = svg('g', { 'clip-path': `url(#${clipId})` });
+      const now = new Set();
+      for (const c of p.curves) {
+        if (!st.visible.has(c.id)) continue;
+        now.add(c.id);
+        const hl = st.highlight.has(c.id);
+        const fresh = enter && !shown.has(c.id) && !reducedMotion();
+        for (const seg of curveSegs(c)) {
+          g.append(svg('polyline', { class: 'vz-curve' + (hl ? ' hl' : '') + (focus && !hl ? ' dim' : '') + (fresh ? ' enter' : ''), stroke: c.color, pathLength: fresh ? 1 : null, points: seg.map(([x, y]) => `${sx(x).toFixed(1)},${sy(y).toFixed(1)}`).join(' ') }));
+        }
+      }
+      const pts = svg('g'); const boxes = [];
+      for (const q of p.points || []) {
+        if (!st.visible.has(q.id)) continue;
+        now.add(q.id);
+        const [x, y] = pointXY(q);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+        const hl = st.highlight.has(q.id);
+        const label = q.label && /\{/.test(q.label) ? q.label.replace(/\{x\}/g, fmt(x)).replace(/\{y\}/g, fmt(y)) : q.label;
+        pts.append(svg('circle', { class: 'vz-pt' + (hl ? ' hl' : ''), cx: sx(x), cy: sy(y), r: hl ? 6 : 4.5 }));
+        if (label) {
+          // first of four spots around the point whose box does not overlap labels already placed
+          const w = label.length * 7.5, hgt = 16, cx = sx(x), cy = sy(y);
+          const spots = [[cx + 8, cy - 8, 'start'], [cx + 8, cy + 20, 'start'], [cx - 8, cy - 8, 'end'], [cx - 8, cy + 20, 'end']];
+          const box = ([tx, ty, an]) => { const x0 = an === 'end' ? tx - w : tx; return [x0, ty - hgt + 3, x0 + w, ty + 3]; };
+          const hit = (a) => boxes.some((b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]);
+          const spot = spots.find((sp) => !hit(box(sp))) || spots[0];
+          boxes.push(box(spot));
+          pts.append(svg('text', { class: 'vz-ptlabel', x: spot[0], y: spot[1], 'text-anchor': spot[2] }, label));
+        }
+      }
+      shown = now;
+      dyn.replaceChildren(g, pts);
+      for (const s of sliders) { s.input.value = String(vals[s.q.id]); s.out.textContent = fmt(vals[s.q.id]); }
+      svgEl.setAttribute('aria-label', `${p.title}. ${(p.steps[pl ? pl.index : 0] || {}).title || ''}${params.length ? '. ' + params.map((q) => `${q.id} = ${fmt(vals[q.id])}`).join(', ') : ''}`);
+      legend.replaceChildren(...p.curves.filter((c) => st.visible.has(c.id)).map((c) => {
+        const sw = el('i'); sw.style.background = c.color;
+        return el('li', { class: st.highlight.has(c.id) ? 'hl' : null }, sw, c.label);
+      }));
+      drawCursor();
+    }
+
+    function drawCursor() {
+      cursor.replaceChildren();
+      if (hoverX == null || hoverX < p.x[0] || hoverX > p.x[1]) { readout.textContent = params.length ? 'Рухайте повзунки або ведіть по графіку, щоб бачити координати.' : 'Ведіть по графіку, щоб бачити координати.'; return; }
+      let best = null;
+      for (const c of p.curves) {
+        if (!st.visible.has(c.id) || !ast.curves[c.id]) continue;
+        if (c.domain && (hoverX < c.domain[0] || hoverX > c.domain[1])) continue;
+        const y = evalNode(ast.curves[c.id], Object.assign({}, vals, { x: hoverX }));
+        if (!Number.isFinite(y) || y < p.y[0] || y > p.y[1]) continue;
+        if (!best || st.highlight.has(c.id)) best = { c, y };
+      }
+      cursor.append(svg('line', { x1: sx(hoverX), x2: sx(hoverX), y1: T, y2: H - B }));
+      if (!best) { readout.textContent = `x = ${fmt(hoverX)}: графіка тут немає`; return; }
+      cursor.append(svg('circle', { cx: sx(hoverX), cy: sy(best.y), r: 5, stroke: best.c.color }));
+      readout.textContent = `${best.c.label}: x = ${fmt(hoverX)}, y = ${fmt(best.y)}`;
+    }
+  }
+
+  function mount(v, o) { return v.kind === 'model3d' ? mountModel(v, o) : v.kind === 'plot' ? mountPlot(v, o) : mountDiagram(v, o); }
+
+  root.Visuals = { plotState, niceTicks, evalNode, sampleCurve, mountPlot, diagramState, modelState, sceneBounds, explodeVector, partMatrix, geometry, M, mount, mountDiagram, mountModel };
 })(typeof window !== 'undefined' ? window : globalThis);
